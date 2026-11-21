@@ -179,8 +179,20 @@ The Marketplace is a shop of shops. Each artist can run a shop (**Shops** collec
 - A shop and its products appear only when the shop's **Status** is **Open**.
 - Products from artists' shops are always in the Marketplace. They're in the Vault only when **Show in Vault** is on.
   It's on by default, so switch it off for things that belong only in the Marketplace.
-- For now only the collective's products can be bought online. Artists' products show their price with a
-  "Request information" form until artists can connect their own Stripe accounts.
+- **Where things show up:**
+  - The **Marketplace** lists what's for sale (Available, with a price) and has **Type: Artwork**.
+  - **Merch** only appears in its shop, at the bottom of the artist's page.
+  - The **Vault** only shows products with **Show in Vault** on. It's off for new products: keep it for rare,
+    special pieces.
+- **Getting paid:** each artist is paid into their own Stripe account.
+  1. On the shop, press **Connect Stripe** (save the shop first). It opens Stripe's sign-up, where the artist enters
+     their own ID and bank details.
+  2. When Stripe is happy, **Ready to sell** ticks itself and the artist's products can be bought.
+  3. Until then, they show their price with a "Request information" form.
+- **The 6%:** the collective keeps 6% of each artist sale. Stripe takes it automatically, and gives it back if the
+  sale is refunded. The artist also pays Stripe's card fee from their share.
+- **Changing an artist's Stripe account** is an admin job: clear the shop's Stripe account id, untick Ready to sell
+  and give the shop a new connect code, then send the new link.
 
 ### Rules
 

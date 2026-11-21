@@ -38,6 +38,15 @@ let directusLog;
 let onStripe; // () => void, runs whenever Stripe is called
 let sessions; // Stripe checkout sessions created so far: id -> { status }
 let expireCalls; // ids the Worker asked Stripe to expire
+let shops; // the Directus shops collection
+let sessionAccounts; // the Stripe-Account header of each created session (null = the collective)
+let accounts; // fake connected accounts: id -> { charges_enabled, details_submitted }
+let accountCreates; // POST /v1/accounts calls: { params, key }
+let accountLinks; // POST /v1/account_links params
+let fees; // application fees: id -> { amount, amount_refunded }
+let feeRefunds; // POST /v1/application_fees/:id/refunds: { id, amount, key }
+const WORKER_ORIGIN = "https://checkout.test";
+const CONNECT_SECRET = "whsec_connect_fake";
 
 function resetWorld() {
   items = [
@@ -50,7 +59,42 @@ function resetWorld() {
     { id: "i-null", slug: "null-stock", title: "Null", price: "20.00", inventory: null, status: "available", vault_classification: "open_public", category_id: { slug: "prints" } },
     { id: "i-archived", slug: "archived", title: "Archived", price: "20.00", inventory: 2, status: "archived", vault_classification: "open_public", category_id: { slug: "prints" } },
     { id: "i-closed", slug: "closed", title: "Closed", price: "20.00", inventory: 2, status: "available", vault_classification: "closed_collective", category_id: { slug: "prints" } },
+    // Artist shops (Marketplace stage 3)
+    { id: "i-gor", slug: "gor-print", title: "Gor Print", price: "30.00", inventory: 5, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-gor" },
+    { id: "i-gor-zine", slug: "gor-zine", title: "Gor Zine", price: "8.33", inventory: 5, status: "available", vault_classification: "open_public", category_id: { slug: "publications" }, shop: "s-gor" },
+    { id: "i-mofe", slug: "mofe-tee", title: "Mofe Tee", price: "25.00", inventory: 4, status: "available", vault_classification: "open_public", category_id: { slug: "apparel" }, shop: "s-mofe" },
+    { id: "i-draft", slug: "draft-thing", title: "Draft Thing", price: "10.00", inventory: 4, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-draft" },
+    { id: "i-notready", slug: "not-ready", title: "Not Ready", price: "10.00", inventory: 4, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-notready" },
+    { id: "i-house2", slug: "house-labelled", title: "House Labelled", price: "5.00", inventory: 4, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-house" },
+    { id: "i-a1", slug: "a1", title: "A1", price: "1.00", inventory: 9, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-a1" },
+    { id: "i-a2", slug: "a2", title: "A2", price: "1.00", inventory: 9, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-a2" },
+    { id: "i-a3", slug: "a3", title: "A3", price: "1.00", inventory: 9, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-a3" },
+    { id: "i-a4", slug: "a4", title: "A4", price: "1.00", inventory: 9, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-a4" },
+    { id: "i-a5", slug: "a5", title: "A5", price: "1.00", inventory: 9, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-a5" },
   ];
+  const shop = (id, slug, artist, extra = {}) => ({ id, slug, name: slug.toUpperCase(), status: "open", artist_id: artist, ready_to_sell: true, stripe_account_id: `acct_${slug.replace(/-/g, "")}`, connect_token: null, ...extra });
+  shops = [
+    shop("s-house", "upsetxociety", null, { stripe_account_id: null }),
+    shop("s-gor", "gor-goods", "artist-gor", { name: "Gor Goods", stripe_account_id: "acct_gor1" }),
+    shop("s-mofe", "mofe", "artist-mofe", { stripe_account_id: "acct_mofe1" }),
+    shop("s-draft", "drafty", "artist-d", { status: "draft" }),
+    shop("s-notready", "notready", "artist-n", { ready_to_sell: false }),
+    ...[1, 2, 3, 4, 5].map((n) => shop(`s-a${n}`, `a${n}-shop`, `artist-a${n}`)),
+    // Connect onboarding fixtures
+    shop("11111111-1111-4111-8111-111111111111", "new-shop", "artist-new", { stripe_account_id: null, ready_to_sell: false, status: "draft", connect_token: "22222222-2222-4222-8222-222222222222" }),
+    shop("33333333-3333-4333-8333-333333333333", "done-shop", "artist-done", { stripe_account_id: "acct_done1", ready_to_sell: false, connect_token: "44444444-4444-4444-8444-444444444444" }),
+    shop("55555555-5555-4555-8555-555555555555", "upsetxociety-house-link", null, { stripe_account_id: null, connect_token: "66666666-6666-4666-8666-666666666666" }),
+  ];
+  sessionAccounts = [];
+  accounts = new Map([
+    ["acct_gor1", { charges_enabled: true, details_submitted: true }],
+    ["acct_mofe1", { charges_enabled: true, details_submitted: true }],
+    ["acct_done1", { charges_enabled: true, details_submitted: true }],
+  ]);
+  accountCreates = [];
+  accountLinks = [];
+  fees = new Map();
+  feeRefunds = [];
   stripeCalls = [];
   stripeMode = "ok";
   beforePatch = null;
@@ -66,14 +110,25 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const jsonResponse = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-// The Checkout Worker policy only sees open_public items.
-const visible = () => items.filter((entry) => entry.vault_classification === "open_public");
+// The Checkout Worker policy only sees open_public items whose shop is the house shop
+// or a shop that is ready to sell (Directus rule #102 after mk3).
+const shopOf = (entry) => shops.find((candidate) => candidate.id === entry.shop) || null;
+const visible = () =>
+  items.filter((entry) => {
+    if (entry.vault_classification !== "open_public") return false;
+    const shop = shopOf(entry);
+    return !shop || shop.artist_id === null || shop.ready_to_sell === true;
+  });
 
 function pick(entry, fields) {
   const out = {};
   for (const field of fields) {
     if (field === "category_id.slug") out.category_id = { slug: entry.category_id?.slug };
-    else out[field] = entry[field] ?? null;
+    else if (field.startsWith("shop_id.")) {
+      const shop = shopOf(entry);
+      if (!shop) out.shop_id = null;
+      else if (out.shop_id !== null) out.shop_id = { ...(out.shop_id || {}), [field.slice(8)]: shop[field.slice(8)] ?? null };
+    } else out[field] = entry[field] ?? null;
   }
   return out;
 }
@@ -91,6 +146,7 @@ async function fakeDirectus(url, init) {
   directusLog.push(`${init.method || "GET"} ${url.pathname}`);
   if (init.headers?.Authorization !== `Bearer ${TOKEN}`) return jsonResponse({ errors: [{ message: "no" }] }, 401);
   if (directusDown === "all") return jsonResponse({ errors: [] }, 503);
+  if (url.pathname.startsWith("/items/shops")) return fakeShops(url, init);
   if (url.pathname !== "/items/vault_items") return jsonResponse({ errors: [] }, 404);
 
   const fields = (url.searchParams.get("fields") || "").split(",").filter(Boolean);
@@ -124,24 +180,92 @@ async function fakeDirectus(url, init) {
   return jsonResponse({ errors: [] }, 405);
 }
 
+// The shops collection, as the Checkout Worker policy sees it after mk3: read every
+// shop; update only stripe_account_id and ready_to_sell, and only on artist shops.
+async function fakeShops(url, init) {
+  const method = init.method || "GET";
+  const fields = (url.searchParams.get("fields") || "").split(",").filter(Boolean);
+  const pickShop = (shop) => Object.fromEntries(fields.map((field) => [field, shop[field] ?? null]));
+  if (method === "GET") {
+    let rows = shops;
+    for (const [key, value] of url.searchParams) {
+      const found = key.match(/^filter\[(\w+)\]\[_eq\]$/);
+      if (found) rows = rows.filter((shop) => shop[found[1]] === value);
+    }
+    return jsonResponse({ data: rows.slice(0, Number(url.searchParams.get("limit") || 100)).map(pickShop) });
+  }
+  if (method !== "PATCH") return jsonResponse({ errors: [] }, 405);
+  const body = JSON.parse(init.body);
+  const data = body.data || body;
+  if (Object.keys(data).some((key) => !["stripe_account_id", "ready_to_sell"].includes(key))) return jsonResponse({ errors: [{ message: "field not allowed" }] }, 403);
+  const single = url.pathname.match(/^\/items\/shops\/(.+)$/);
+  let targets;
+  if (single) targets = shops.filter((shop) => shop.id === single[1]);
+  else {
+    const filter = body.query?.filter || {};
+    targets = shops.filter((shop) => matchesFilter(shop, filter));
+  }
+  if (targets.some((shop) => shop.artist_id === null)) return jsonResponse({ errors: [{ message: "house shop is not editable" }] }, 403);
+  targets.forEach((shop) => Object.assign(shop, data));
+  if (single) return jsonResponse({ data: targets[0] ? pickShop(targets[0]) : null });
+  return jsonResponse({ data: targets.map(pickShop) });
+}
+
 async function fakeStripe(url, init) {
   await tick();
   if (init.headers?.Authorization !== `Bearer ${STRIPE_KEY}`) return jsonResponse({ error: { message: "bad key" } }, 401);
+  const acting = init.headers?.["Stripe-Account"] || null;
+  const method = init.method || "GET";
+  if (url.pathname === "/v1/accounts" && method === "POST") {
+    const params = new URLSearchParams(String(init.body));
+    const key = init.headers["Idempotency-Key"];
+    const previous = accountCreates.find((entry) => entry.key === key);
+    accountCreates.push({ params, key });
+    if (stripeMode === "fail") return jsonResponse({ error: { message: "accounts down" } }, 500);
+    const id = previous ? previous.id : `acct_new${accountCreates.length}`;
+    accountCreates[accountCreates.length - 1].id = id;
+    if (!accounts.has(id)) accounts.set(id, { charges_enabled: false, details_submitted: false });
+    return jsonResponse({ id });
+  }
+  const account = url.pathname.match(/^\/v1\/accounts\/(acct_\w+)$/);
+  if (account && method === "GET") {
+    const found = accounts.get(account[1]);
+    return found ? jsonResponse({ id: account[1], ...found }) : jsonResponse({ error: { message: "no such account" } }, 404);
+  }
+  if (url.pathname === "/v1/account_links") {
+    const params = new URLSearchParams(String(init.body));
+    accountLinks.push(params);
+    return jsonResponse({ url: `https://connect.stripe.com/setup/s/${params.get("account")}/x` });
+  }
+  const fee = url.pathname.match(/^\/v1\/application_fees\/(fee_\w+)(\/refunds)?$/);
+  if (fee) {
+    const found = fees.get(fee[1]);
+    if (!found) return jsonResponse({ error: { message: "no such fee" } }, 404);
+    if (!fee[2]) return jsonResponse({ id: fee[1], ...found });
+    const params = new URLSearchParams(String(init.body));
+    const amount = Number(params.get("amount"));
+    if (found.amount_refunded + amount > found.amount) return jsonResponse({ error: { message: "too much" } }, 400);
+    found.amount_refunded += amount;
+    feeRefunds.push({ id: fee[1], amount, key: init.headers["Idempotency-Key"] });
+    return jsonResponse({ id: `fr_${feeRefunds.length}`, amount });
+  }
   const expire = url.pathname.match(/^\/v1\/checkout\/sessions\/([^/]+)\/expire$/);
   if (expire) {
     expireCalls.push(expire[1]);
     if (stripeMode === "down") return jsonResponse({ error: { message: "stripe down" } }, 500);
     const session = sessions.get(expire[1]);
+    if (session && session.account !== acting) return jsonResponse({ error: { message: "No such checkout.session" } }, 404);
     if (!session || session.status !== "open") return jsonResponse({ error: { message: "This Checkout Session is not open." } }, 400);
     session.status = "expired";
     return jsonResponse({ id: expire[1], status: "expired" });
   }
   const params = new URLSearchParams(String(init.body));
   stripeCalls.push(params);
+  sessionAccounts.push(acting);
   if (onStripe) onStripe();
   if (stripeMode === "fail") return jsonResponse({ error: { message: "card_declined style failure" } }, 400);
   const id = `cs_test_${stripeCalls.length}abc`;
-  sessions.set(id, { status: "open" });
+  sessions.set(id, { status: "open", account: acting });
   return jsonResponse({ id, url: `https://checkout.stripe.com/c/pay/${id}`, expires_at: Number(params.get("expires_at")) });
 }
 
@@ -177,6 +301,9 @@ function makeEnv(overrides = {}) {
     MAX_HOLDS_PER_IP: "5",
     STRIPE_SECRET_KEY: STRIPE_KEY,
     STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+    STRIPE_CONNECT_WEBHOOK_SECRET: CONNECT_SECRET,
+    PLATFORM_FEE_PERCENT: "6",
+    SITE_URL: "https://upset.live",
     DIRECTUS_TOKEN: TOKEN,
     EVENTS: makeKv(),
     ...overrides,
@@ -191,7 +318,7 @@ async function call(env, { method = "POST", path = "/checkout", origin = "https:
   if (ip) init.headers["CF-Connecting-IP"] = ip;
   if (rawBody !== undefined) init.body = rawBody;
   else if (body !== undefined) init.body = JSON.stringify(body);
-  const response = await worker.fetch(new Request(`https://checkout.test${path}`, init), env);
+  const response = await worker.fetch(new Request(`${WORKER_ORIGIN}${path}`, init), env);
   const text = await response.text();
   let json = null;
   try {
@@ -199,7 +326,7 @@ async function call(env, { method = "POST", path = "/checkout", origin = "https:
   } catch {
     // empty body (OPTIONS)
   }
-  return { status: response.status, headers: response.headers, json };
+  return { status: response.status, headers: response.headers, json, text };
 }
 
 function signed(payload, { secret = WEBHOOK_SECRET, timestamp = Math.floor(Date.now() / 1000) } = {}) {
@@ -573,6 +700,234 @@ resetWorld();
   check("e2e: buyer gave up, Stripe expired it -> everything back on sale", item("i-oneoff").inventory === 1 && item("i-print").inventory === 3);
   const again = await call(env, { ip: "4.4.4.4", body: basket(["Fruits and Goddess "]) });
   check("e2e: the next buyer can now check out", again.status === 200 && item("i-oneoff").inventory === 0);
+}
+
+
+// ------------------------------------------------------------- Marketplace stage 3
+
+async function connectWebhook(env, event, { secret = CONNECT_SECRET } = {}) {
+  const payload = JSON.stringify(event);
+  return call(env, { path: "/stripe-connect-webhook", origin: null, ip: null, rawBody: payload, headers: { "Stripe-Signature": signed(payload, { secret }) } });
+}
+const fromConnect = (id, type, account, object) => ({ id, type, account, data: { object } });
+
+// A basket from three shops: house, Gor, Mofe -> three pages, in basket order
+resetWorld();
+{
+  const env = makeEnv();
+  const r = await call(env, { body: basket(["night-print", 1], ["gor-print", 2], ["gor-zine", 3], ["mofe-tee", 1]) });
+  check("3 shops -> 200 with 3 payments in basket order", r.status === 200 && r.json?.payments?.length === 3 && r.json.payments.map((payment) => payment.shop).join() === "upsetxociety,gor-goods,mofe");
+  check("first payment repeated as url/session for older sites", r.json.url === r.json.payments[0].url && r.json.session === r.json.payments[0].session);
+  check("every line held at once", item("i-print").inventory === 2 && item("i-gor").inventory === 3 && item("i-gor-zine").inventory === 2 && item("i-mofe").inventory === 3);
+  check("house page on the collective's account; artists' pages on their own accounts", sessionAccounts.join() === ",acct_gor1,acct_mofe1");
+  check("payments name the account for the site (null for the house)", r.json.payments[0].account === null && r.json.payments[1].account === "acct_gor1");
+  const [house, gor, mofe] = stripeCalls;
+  check("house page: no application fee", !house.has("payment_intent_data[application_fee_amount]"));
+  // Gor: 2 x 3000 + 3 x 833 = 8499 pence; 6% = 509.94 -> 509 (rounded down)
+  check("Gor page: 6% of £84.99 = 509 pence, rounded down", gor.get("payment_intent_data[application_fee_amount]") === "509", gor.get("payment_intent_data[application_fee_amount]"));
+  check("Mofe page: 6% of £25.00 = 150 pence", mofe.get("payment_intent_data[application_fee_amount]") === "150");
+  check("each page holds only its own lines", house.get("metadata[holds]") === "i-print:1" && gor.get("metadata[holds]") === "i-gor:2,i-gor-zine:3" && mofe.get("metadata[holds]") === "i-mofe:1");
+  check("pages share one basket id and say 1/3, 2/3, 3/3", new Set(stripeCalls.map((p) => p.get("metadata[basket]"))).size === 1 && stripeCalls.map((p) => p.get("metadata[payment]")).join() === "1/3,2/3,3/3");
+  check("several pages -> buyers come back to /order/next", gor.get("success_url") === "https://upset.live/order/next?session_id={CHECKOUT_SESSION_ID}");
+  check("one visitor hold counted for the whole basket", env.EVENTS.store.get("holds:1.1.1.1").value === "1");
+}
+
+// The shipping rate (a collective object) is only put on house pages
+resetWorld();
+{
+  const env = makeEnv({ SHIPPING_RATE_ID: "shr_test_1" });
+  await call(env, { body: basket(["night-print"], ["gor-print"]) });
+  check("shipping rate on the house page only; both ask for an address", stripeCalls[0].get("shipping_options[0][shipping_rate]") === "shr_test_1" && !stripeCalls[1].has("shipping_options[0][shipping_rate]") && stripeCalls[1].get("shipping_address_collection[allowed_countries][0]") === "GB");
+}
+
+// A single artist shop -> one page, /order/complete
+resetWorld();
+{
+  const env = makeEnv();
+  const r = await call(env, { body: basket(["gor-print"]) });
+  check("artist-only basket -> one payment on the artist's account, /order/complete", r.status === 200 && r.json.payments.length === 1 && sessionAccounts[0] === "acct_gor1" && stripeCalls[0].get("success_url").includes("/order/complete"));
+  check("a shop record with no artist counts as the house (no fee, collective account)", (await call(env, { ip: "5.5.5.5", body: basket(["house-labelled"]) })).status === 200 && sessionAccounts[1] === null && !stripeCalls[1].has("payment_intent_data[application_fee_amount]"));
+}
+
+// Shops that can't sell
+resetWorld();
+{
+  const env = makeEnv();
+  let r = await call(env, { body: basket(["night-print"], ["draft-thing"]) });
+  check("product of a draft shop -> not_available, nothing held", r.status === 404 && r.json?.unavailable?.join() === "draft-thing" && item("i-print").inventory === 3);
+  r = await call(env, { body: basket(["not-ready"]) });
+  check("product of a shop not Ready to sell -> not_available (hidden from the Worker)", r.status === 404);
+  shops.find((shop) => shop.id === "s-gor").stripe_account_id = "acct_bad-id!";
+  r = await call(env, { body: basket(["gor-print"]) });
+  check("malformed Stripe account id -> not_available", r.status === 404 && item("i-gor").inventory === 5);
+  shops.find((shop) => shop.id === "s-gor").stripe_account_id = "acct_gor1";
+  r = await call(env, { body: basket(["night-print"], ["a1"], ["a2"], ["a3"], ["a4"], ["a5"]) });
+  check("6 shops in one basket -> 400 too_many_shops, nothing held", r.status === 400 && r.json?.error === "too_many_shops" && r.json?.max === 5 && item("i-a1").inventory === 9 && stripeCalls.length === 0);
+  r = await call(env, { body: basket(["a1"], ["a2"], ["a3"], ["a4"], ["a5"]) });
+  check("5 shops -> 200 with 5 pages", r.status === 200 && r.json.payments.length === 5);
+  check("a £1.00 page: 6 pence fee", stripeCalls[0].get("payment_intent_data[application_fee_amount]") === "6");
+}
+
+// Fee edge cases and a bad setting
+resetWorld();
+{
+  let r = await call(makeEnv({ PLATFORM_FEE_PERCENT: "0" }), { body: basket(["gor-print"]) });
+  check("fee 0% -> no application fee sent", r.status === 200 && !stripeCalls[0].has("payment_intent_data[application_fee_amount]"));
+  r = await call(makeEnv({ PLATFORM_FEE_PERCENT: "seventy" }), { ip: "6.6.6.6", body: basket(["gor-print"]) });
+  check("a broken fee setting -> 502 and the hold given back", r.status === 502 && item("i-gor").inventory === 4);
+}
+
+// A page fails halfway: earlier pages cancelled, later lines given back now
+resetWorld();
+{
+  const env = makeEnv();
+  let made = 0;
+  onStripe = () => {
+    made += 1;
+    if (made === 2) stripeMode = "fail";
+  };
+  const r = await call(env, { body: basket(["night-print", 1], ["gor-print", 1], ["mofe-tee", 1]) });
+  check("second page fails -> 502", r.status === 502 && r.json?.error === "payment_unavailable");
+  check("the first page was cancelled at Stripe (its webhook returns its stock)", expireCalls.join() === "cs_test_1abc" && sessions.get("cs_test_1abc").status === "expired");
+  check("lines without a page are given back now (Gor 5, Mofe 4); the house line waits for its webhook", item("i-gor").inventory === 5 && item("i-mofe").inventory === 4 && item("i-print").inventory === 2);
+  stripeMode = "ok";
+  onStripe = null;
+}
+
+// /release on an artist's page
+resetWorld();
+{
+  const env = makeEnv();
+  const r = await call(env, { body: basket(["night-print"], ["gor-print"]) });
+  const gor = r.json.payments[1];
+  let released = await call(env, { path: "/release", body: { session: gor.session } });
+  check("/release of an artist page without its account -> Stripe can't find it, released: false", released.json?.released === false);
+  released = await call(env, { path: "/release", body: { session: gor.session, account: "acct_gor1" } });
+  check("/release with the artist's account -> released: true", released.json?.released === true && sessions.get(gor.session).status === "expired");
+  released = await call(env, { path: "/release", body: { session: gor.session, account: "acct_../x" } });
+  check("/release with a malformed account -> 400", released.status === 400);
+}
+
+// The Connect webhook
+resetWorld();
+{
+  const env = makeEnv();
+  let r = await webhook(env, JSON.stringify(fromConnect("evt_c0", "account.updated", "acct_gor1", {})), signed(JSON.stringify(fromConnect("evt_c0", "account.updated", "acct_gor1", {}))));
+  check("Connect events on the platform webhook are ignored there", r.status === 200 && accountLinks.length === 0);
+  r = await connectWebhook(env, fromConnect("evt_c1", "checkout.session.expired", "acct_gor1", { metadata: { holds: "i-gor:2" } }), { secret: WEBHOOK_SECRET });
+  check("Connect webhook signed with the platform secret -> 400", r.status === 400 && item("i-gor").inventory === 5);
+  item("i-gor").inventory = 3;
+  r = await connectWebhook(env, fromConnect("evt_c1", "checkout.session.expired", "acct_gor1", { metadata: { holds: "i-gor:2" } }));
+  check("an artist page expired -> its stock comes back (3 -> 5)", r.status === 200 && item("i-gor").inventory === 5);
+  r = await connectWebhook(env, fromConnect("evt_c1", "checkout.session.expired", "acct_gor1", { metadata: { holds: "i-gor:2" } }));
+  check("the same event again -> duplicate, nothing added twice", r.json?.duplicate === true && item("i-gor").inventory === 5);
+  r = await connectWebhook(env, { id: "evt_c2", type: "checkout.session.expired", data: { object: { metadata: { holds: "i-gor:1" } } } });
+  check("an event without an account is ignored", r.status === 200 && r.json?.ignored === true && item("i-gor").inventory === 5);
+
+  // account.updated -> Ready to sell follows Stripe's current state
+  accounts.set("acct_mofe1", { charges_enabled: false, details_submitted: true });
+  r = await connectWebhook(env, fromConnect("evt_c3", "account.updated", "acct_mofe1", { charges_enabled: true }));
+  check("account.updated reads the account fresh: payments off -> Ready to sell unticked", r.status === 200 && shops.find((shop) => shop.id === "s-mofe").ready_to_sell === false);
+  const mofeTee = await call(env, { body: basket(["mofe-tee"]) });
+  check("...and its products can't be bought", mofeTee.status === 404);
+  accounts.set("acct_mofe1", { charges_enabled: true, details_submitted: true });
+  r = await connectWebhook(env, fromConnect("evt_c4", "account.updated", "acct_mofe1", {}));
+  check("payments back on -> Ready to sell ticked again", shops.find((shop) => shop.id === "s-mofe").ready_to_sell === true);
+  r = await connectWebhook(env, fromConnect("evt_c5", "account.updated", "acct_unknown1", {}));
+  check("account.updated for an account no shop uses -> ignored", r.status === 200);
+
+  // charge.refunded -> give back the matching share of the 6%
+  fees.set("fee_1", { amount: 180, amount_refunded: 0 });
+  r = await connectWebhook(env, fromConnect("evt_r1", "charge.refunded", "acct_gor1", { amount: 3000, amount_refunded: 1000, application_fee: "fee_1" }));
+  check("a £10 partial refund of a £30 sale -> 60 pence of the 180 fee given back", r.status === 200 && feeRefunds.length === 1 && feeRefunds[0].amount === 60 && feeRefunds[0].key === "fee-refund-evt_r1");
+  r = await connectWebhook(env, fromConnect("evt_r1", "charge.refunded", "acct_gor1", { amount: 3000, amount_refunded: 1000, application_fee: "fee_1" }));
+  check("the same refund event again -> nothing more", feeRefunds.length === 1);
+  r = await connectWebhook(env, fromConnect("evt_r2", "charge.refunded", "acct_gor1", { amount: 3000, amount_refunded: 3000, application_fee: "fee_1" }));
+  check("then refunded in full -> the remaining 120 pence given back (fee fully refunded)", feeRefunds.length === 2 && feeRefunds[1].amount === 120 && fees.get("fee_1").amount_refunded === 180);
+  r = await connectWebhook(env, fromConnect("evt_r3", "charge.refunded", "acct_gor1", { amount: 3000, amount_refunded: 3000, application_fee: "fee_1" }));
+  check("a later event for an already-returned fee -> nothing more", r.status === 200 && feeRefunds.length === 2);
+  fees.set("fee_2", { amount: 150, amount_refunded: 150 });
+  r = await connectWebhook(env, fromConnect("evt_r4", "charge.refunded", "acct_mofe1", { amount: 2500, amount_refunded: 2500, application_fee: "fee_2" }));
+  check("fee already returned some other way -> nothing more", feeRefunds.length === 2);
+  r = await connectWebhook(env, fromConnect("evt_r5", "charge.refunded", "acct_gor1", { amount: 3000, amount_refunded: 3000, application_fee: null }));
+  check("a refund with no fee (house-style charge) -> nothing", r.status === 200 && feeRefunds.length === 2);
+  fees.set("fee_3", { amount: 7, amount_refunded: 0 });
+  r = await connectWebhook(env, fromConnect("evt_r6", "charge.refunded", "acct_gor1", { amount: 100, amount_refunded: 33, application_fee: "fee_3" }));
+  check("rounding: 33p of £1 with a 7p fee -> 2p back", feeRefunds.length === 3 && feeRefunds[2].amount === 2);
+  r = await connectWebhook(env, fromConnect("evt_x", "payout.paid", "acct_gor1", {}));
+  check("other Connect events are acknowledged and ignored", r.status === 200 && r.json?.received === true);
+}
+
+// Connect Stripe: the artist's link
+resetWorld();
+{
+  const env = makeEnv();
+  const NEW = "11111111-1111-4111-8111-111111111111";
+  const TOKEN_NEW = "22222222-2222-4222-8222-222222222222";
+  const link = (shop, token, path = "/connect") => call(env, { method: "GET", path: `${path}?shop=${shop}&token=${token}`, origin: null, ip: "8.8.4.4" });
+  let r = await link(NEW, "22222222-2222-4222-8222-999999999999");
+  check("wrong token -> 404 page, no Stripe account created", r.status === 404 && accountCreates.length === 0 && /This link doesn/.test(r.text));
+  r = await link(NEW, "not-a-uuid");
+  check("malformed token -> 404", r.status === 404);
+  r = await link("55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666");
+  check("the house shop can't be connected -> 404", r.status === 404 && accountCreates.length === 0);
+  r = await link(NEW, TOKEN_NEW);
+  const newShop = shops.find((shop) => shop.id === NEW);
+  check("first visit: one account created (artist pays Stripe's fees, full dashboard, GB)", accountCreates.length === 1 && accountCreates[0].params.get("controller[fees][payer]") === "account" && accountCreates[0].params.get("controller[stripe_dashboard][type]") === "full" && accountCreates[0].params.get("country") === "GB" && accountCreates[0].key === `connect-account-${NEW}`);
+  check("its id stored on the shop", newShop.stripe_account_id === "acct_new1");
+  check("redirected (303) to Stripe's sign-up", r.status === 303 && r.headers.get("Location").startsWith("https://connect.stripe.com/"));
+  check("sign-up returns to /connect/done and refreshes to /connect, same shop and token", accountLinks[0].get("return_url") === `${WORKER_ORIGIN}/connect/done?shop=${NEW}&token=${TOKEN_NEW}` && accountLinks[0].get("refresh_url") === `${WORKER_ORIGIN}/connect?shop=${NEW}&token=${TOKEN_NEW}` && accountLinks[0].get("type") === "account_onboarding");
+  r = await link(NEW, TOKEN_NEW);
+  check("second visit continues the SAME account (no new account)", accountCreates.length === 1 && accountLinks[1].get("account") === "acct_new1");
+  r = await link(NEW, TOKEN_NEW, "/connect/done");
+  check("back from Stripe, not finished -> 'Almost there' with a continue link; still not ready", r.status === 200 && /Almost there/.test(r.text) && newShop.ready_to_sell === false);
+  accounts.set("acct_new1", { charges_enabled: true, details_submitted: true });
+  r = await link(NEW, TOKEN_NEW, "/connect/done");
+  check("back from Stripe, finished -> 'connected' and Ready to sell ticked", /Your shop is connected/.test(r.text) && newShop.ready_to_sell === true);
+  const linksBefore = accountLinks.length;
+  r = await link(NEW, TOKEN_NEW);
+  check("a ready shop's link no longer opens sign-up (a leaked link is useless)", r.status === 200 && /Your shop is connected/.test(r.text) && accountLinks.length === linksBefore);
+
+  // Two clicks at once on a fresh shop: one account, stored once
+  shops.push({ id: "77777777-7777-4777-8777-777777777777", slug: "race", name: "Race", status: "draft", artist_id: "artist-r", ready_to_sell: false, stripe_account_id: null, connect_token: "88888888-8888-4888-8888-888888888888" });
+  const [one, two] = await Promise.all([
+    link("77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888"),
+    link("77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888"),
+  ]);
+  const raceShop = shops.find((shop) => shop.slug === "race");
+  check("two clicks at once -> both sent to Stripe, one account (same idempotency key)", one.status === 303 && two.status === 303 && new Set(accountCreates.filter((entry) => entry.key.endsWith("777777777777")).map((entry) => entry.id)).size === 1 && raceShop.stripe_account_id === accountCreates.at(-1).id);
+
+  // An account can never be swapped
+  shops.find((shop) => shop.id === NEW).stripe_account_id = "acct_new1";
+  const patchBody = { query: { filter: { id: { _eq: NEW }, stripe_account_id: { _null: true } } }, data: { stripe_account_id: "acct_evil" } };
+  await fakeShops(new URL("https://cms.test/items/shops"), { method: "PATCH", body: JSON.stringify(patchBody) });
+  check("the store-only-if-empty update never replaces an existing account", shops.find((shop) => shop.id === NEW).stripe_account_id === "acct_new1");
+
+  // Stripe down during sign-up
+  shops.push({ id: "99999999-9999-4999-8999-999999999999", slug: "down", name: "Down", status: "draft", artist_id: "artist-x", ready_to_sell: false, stripe_account_id: null, connect_token: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" });
+  stripeMode = "fail";
+  r = await link("99999999-9999-4999-8999-999999999999", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+  check("Stripe down -> 500 page, nothing stored on the shop", r.status === 500 && /went wrong/.test(r.text) && shops.at(-1).stripe_account_id === null);
+  stripeMode = "ok";
+
+  // Per-IP limit on the link
+  const limited = makeEnv();
+  let last;
+  for (let n = 0; n < 21; n += 1) last = await call(limited, { method: "GET", path: `/connect?shop=${NEW}&token=bad`, origin: null, ip: "1.2.3.4" });
+  check("21st /connect from one address in an hour -> 429", last.status === 429);
+  r = await call(env, { method: "POST", path: `/connect?shop=${NEW}&token=${TOKEN_NEW}`, origin: null });
+  check("POST /connect -> 405", r.status === 405);
+}
+
+// End to end: a mixed basket where the buyer pays one shop and abandons the other
+resetWorld();
+{
+  const env = makeEnv();
+  const r = await call(env, { body: basket(["night-print", 2], ["gor-print", 1]) });
+  check("e2e mixed: both held", r.status === 200 && item("i-print").inventory === 1 && item("i-gor").inventory === 4);
+  // The house page was paid (no action). The Gor page expires on Gor's account.
+  await connectWebhook(env, fromConnect("evt_mix", "checkout.session.expired", "acct_gor1", { metadata: { holds: stripeCalls[1].get("metadata[holds]") } }));
+  check("e2e mixed: only the unpaid shop's stock comes back (print stays 1, Gor 4 -> 5)", item("i-print").inventory === 1 && item("i-gor").inventory === 5);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

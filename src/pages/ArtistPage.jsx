@@ -7,17 +7,20 @@ import CardGrid from "../components/layout/CardGrid";
 import PageState from "../components/layout/PageState";
 import RelatedRail from "../components/rails/RelatedRail";
 import WorkCard from "../components/cards/WorkCard";
+import VaultItemCard from "../components/cards/VaultItemCard";
 import TextCard from "../components/cards/TextCard";
 import TextLink from "../components/ui/TextLink";
 import ContentState from "../components/ui/ContentState";
 import "./ArtistPage.css";
 import {
   getOpenShopByArtistSlug,
+  getOpenVaultItems,
   getPublishedArtistBySlug,
   getPublishedTextsByAuthorSlug,
   getPublishedWorksByArtistSlug,
 } from "../lib/queries";
-import { normalizeArtist, normalizeShop, normalizeText, normalizeWork } from "../lib/normalise";
+import { normalizeArtist, normalizeShop, normalizeText, normalizeVaultItem, normalizeWork } from "../lib/normalise";
+import { MARKETPLACE_PATH, shopProducts } from "../lib/marketplace";
 import { recordPath } from "../lib/paths";
 import { gateStatus, usePageTitle } from "../lib/resourceState";
 import useDirectusResource from "../lib/useDirectusResource";
@@ -50,6 +53,8 @@ export default function ArtistPage() {
     normalizeShop,
     `artist-shop:${slug}`
   );
+  // Everything open, to pick out what the artist's shop has for sale (shown at the bottom).
+  const products = useDirectusResource(getOpenVaultItems, [], normalizeVaultItem, "artist-products");
   const artist = artistResource.data;
   usePageTitle(artist?.name || "Artist");
 
@@ -70,6 +75,8 @@ export default function ArtistPage() {
   const workList = works.status === "success" ? works.data : [];
   const textList = texts.status === "success" ? texts.data : [];
   const shop = shopResource.status === "success" ? shopResource.data : null;
+  const forSale = shop && products.status === "success" ? shopProducts(shop, products.data) : [];
+  const shopPath = `${recordPath("/artists", artist.slug)}/shop`;
 
   return (
     <main className="artist-page page-content">
@@ -106,7 +113,7 @@ export default function ArtistPage() {
             </TextLink>
           )}
           {shop && (
-            <TextLink to={`${recordPath("/artists", artist.slug)}/shop`} arrow>
+            <TextLink to={shopPath} arrow>
               Visit {shop.name}
             </TextLink>
           )}
@@ -143,6 +150,24 @@ export default function ArtistPage() {
               <TextCard key={text.slug} {...text} />
             ))}
           </div>
+        </section>
+      )}
+
+      {/* The artist's shop: everything they have for sale, artwork and merch. */}
+      {shop && (
+        <section className="artist-page__works" id="shop">
+          <SectionHeading eyebrow="Shop" title={shop.name} subtitle={shop.excerpt || `For sale from ${artist.name}.`} linkTo={shopPath} linkLabel="Open the shop" />
+          {products.status === "loading" ? (
+            <ContentState status="loading" />
+          ) : forSale.length ? (
+            <CardGrid min="220px">
+              {forSale.map((item) => (
+                <VaultItemCard key={item.slug} {...item} shop={null} basePath={MARKETPLACE_PATH} />
+              ))}
+            </CardGrid>
+          ) : (
+            <ContentState status="empty" />
+          )}
         </section>
       )}
 

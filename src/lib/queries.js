@@ -117,10 +117,14 @@ const vaultItemFields = [
   "image_file_id",
   "category_id.name",
   "category_id.slug",
-  // The shop that sells it (empty = the house shop), and whether it's also in the Vault.
+  // The shop that sells it (empty = the house shop), whether it's also in the Vault, and
+  // whether it's Artwork (in the Marketplace) or Merch (only in its shop).
   "show_in_vault",
+  "product_type",
   "shop_id.slug",
   "shop_id.name",
+  // Ticked by the checkout Worker once the shop's Stripe account can take payments (stage 3).
+  "shop_id.ready_to_sell",
 ];
 
 // Shops (Marketplace stage 2). Public can read open shops only; the Stripe fields are never public.

@@ -20,6 +20,29 @@ it instead.
    checkout's id. The Worker asks Stripe to expire it (Stripe refuses for a paid checkout), and step 5 then returns the
    stock within seconds.
 
+### Artist shops (Marketplace stage 3)
+
+Each product belongs to a shop. House products (no shop, or a shop without an artist) are paid to the collective
+as above. An artist's product is paid into the **artist's own Stripe account** (Stripe Connect, a "direct
+charge"), and the collective takes `PLATFORM_FEE_PERCENT` (6%) of it as an application fee, rounded down.
+
+- **Several shops in one basket:** the Worker holds every line at once, then opens **one Stripe page per shop** (at
+  most 5 shops). The site sends the buyer through them in order (`/order/next`). Each unpaid page expires on its
+  own and gives back only its own stock.
+- **Selling needs a ready shop:** an artist's product is only sold while its shop is **Open**, **Ready to sell**
+  and has a Stripe account id. Otherwise checkout answers "not available".
+- **Connecting:** a shop's **Connect Stripe** button in Directus opens `GET /connect?shop=<id>&token=<token>`.
+  The Worker creates the artist's Stripe account (the artist pays Stripe's card fees, gets the full Stripe
+  Dashboard), stores its id on the shop **only if the shop has none**, and sends the artist to Stripe's sign-up.
+  Stripe brings them back to `/connect/done`, which ticks **Ready to sell** when Stripe allows payments. Once a
+  shop is ready, its link only shows "connected", so a leaked link can't reopen sign-up. Changing a shop's
+  Stripe account is an admin job: clear the account id and **Ready to sell** in Directus, and give the shop a
+  new connect token.
+- **`POST /stripe-connect-webhook`** (events from artists' accounts, signed with its own secret):
+  - `checkout.session.expired` puts the stock back;
+  - `account.updated` re-reads the account and sets **Ready to sell**;
+  - `charge.refunded` gives back the same share of the 6% (all of it for a full refund), whoever made the refund.
+
 Two people can't buy the last unit: the stock change only applies if nobody changed it in between. If anything
 breaks halfway, stock ends up too low (the site says "Sold out"), never too high.
 
@@ -40,7 +63,12 @@ Secrets live in Cloudflare (`wrangler secret put`), never in this folder or the 
 |---|---|
 | `STRIPE_SECRET_KEY` | Stripe Dashboard → Developers → API keys. Prefer a **restricted key** with *Checkout Sessions: Write* (if Stripe refuses to create a session with a permission error, also give it *Products* and *Prices: Write*). |
 | `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_…`) of the webhook endpoint you create in step 5. |
+| `STRIPE_CONNECT_WEBHOOK_SECRET` | The signing secret of the **Connect** webhook endpoint (`<worker>/stripe-connect-webhook`, "Events on Connected accounts"). |
 | `DIRECTUS_TOKEN` | The static token of the `checkout-worker` user in Directus (step 2). |
+
+For artist shops the restricted Stripe key also needs **Accounts: Write**, **Account Links: Write** and
+**Application fees: Write** (as well as **Checkout Sessions: Write**). The Connect webhook listens for
+`checkout.session.expired`, `account.updated` and `charge.refunded`.
 
 ## One-time setup
 
@@ -85,7 +113,12 @@ Run these from this folder (`workers/checkout`). Use Stripe **test mode** first;
 | `SHIPPING_COUNTRIES` | `GB` | Countries Stripe accepts delivery addresses for, e.g. `GB,IE`. |
 | `DIGITAL_CATEGORIES` | `music-digital-releases` | Category slugs that need no delivery address. |
 | `MAX_HOLDS_PER_IP` | `5` | Open checkouts one visitor may hold at once, so nobody can make the shop look sold out. |
-| `SHIPPING_RATE_ID` | unset | A Stripe shipping rate (`shr_…`) added to physical orders. Unset means prices include postage. |
+| `SHIPPING_RATE_ID` | unset | A Stripe shipping rate (`shr_…`) added to physical **house** orders. Unset means prices include postage. Artists always include postage. |
+| `PLATFORM_FEE_PERCENT` | `6` | The collective's share of artist-shop sales. House sales have no fee. |
+| `SITE_URL` | `https://upset.live` | The site, for the links on the Connect Stripe pages. |
+
+A separate **test copy** of the Worker is set up under `[env.test]` (`npx wrangler deploy --env test`). It has its
+own name, storage and secrets (`npx wrangler secret put <NAME> --env test`), and uses Stripe test keys.
 
 Change a setting, then run `npx wrangler deploy` again.
 

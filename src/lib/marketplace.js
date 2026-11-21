@@ -18,17 +18,17 @@ export const MARKETPLACE_CATEGORY_SLUGS = [
 export const SHOPS_PATH = "/shops";
 export const HOUSE_SHOP_SLUG = "upsetxociety";
 
-// What the Marketplace lists: everything in the Marketplace categories, plus every product from an
-// artist's shop whatever its category (artist products are always in the Marketplace; the Vault only
-// shows those an editor switched on with "Show in Vault").
+// What the Marketplace (the general shop) lists: things listed for sale that are Artwork, from
+// every shop. Merch only appears in its own shop (on the artist's page and the shop page). The Vault
+// is separate: it shows what an editor marked "Show in Vault".
 export function isMarketplaceItem(item) {
-  return MARKETPLACE_CATEGORY_SLUGS.includes(item.categorySlug) || !item.fromHouse;
+  return item.forSale && item.productType === "artwork";
 }
 
-// The products a shop sells, from a list of normalised items. The house shop sells the house
-// products in the Marketplace categories; an artist's shop sells everything that names it.
+// What a shop lists: everything it has for sale, artwork and merch. The house shop lists the
+// house products (no shop set, or the house shop).
 export function shopProducts(shop, items) {
   if (!shop) return [];
-  if (shop.isHouse) return items.filter((item) => item.fromHouse && MARKETPLACE_CATEGORY_SLUGS.includes(item.categorySlug));
-  return items.filter((item) => item.shop?.slug === shop.slug);
+  const own = shop.isHouse ? items.filter((item) => item.fromHouse) : items.filter((item) => item.shop?.slug === shop.slug);
+  return own.filter((item) => item.forSale);
 }

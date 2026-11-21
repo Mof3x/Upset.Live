@@ -9,8 +9,10 @@ import {
   checkoutEnabled,
   clearPendingCheckout,
   getPendingCheckout,
+  pendingSignature,
   releaseCheckout,
   startCheckout,
+  unpaidPayments,
 } from "../lib/checkout";
 import { formatPrice, normalizeVaultItem } from "../lib/normalise";
 import { recordPath } from "../lib/paths";
@@ -140,10 +142,15 @@ export default function BasketPage() {
   const order = checked.filter((line) => line.state === "ok" || line.state === "reduced");
   const left = checked.length - order.length;
   const subtotal = order.reduce((total, line) => total + line.unitPrice * line.quantity, 0);
-  const orderLines = order.map(({ slug, quantity }) => ({ slug, quantity }));
-  // A checkout the visitor opened earlier and hasn't paid (see lib/checkout.js).
+  const orderLines = order.map(({ slug, quantity, title }) => ({ slug, quantity, title }));
+  // A checkout the visitor opened earlier and hasn't finished paying (see lib/checkout.js).
+  // A basket with several shops is paid on several Stripe pages; paid ones have
+  // already left the basket.
   const pending = getPendingCheckout();
-  const sameAsPending = Boolean(pending) && pending.signature === basketSignature(orderLines);
+  const unpaid = unpaidPayments(pending);
+  const paidCount = pending ? pending.payments.length - unpaid.length : 0;
+  const sameAsPending = unpaid.length > 0 && pendingSignature(pending) === basketSignature(orderLines);
+  const nextNumber = pending ? pending.payments.length - unpaid.length + 1 : 1;
   const canCheckout = checkoutEnabled && gate === "success" && order.length > 0 && state.status !== "starting";
 
   function titleOf(slug) {
@@ -172,19 +179,19 @@ export default function BasketPage() {
 
   async function handleCheckout() {
     if (!canCheckout) return;
-    // Basket unchanged since the visitor's unfinished checkout: go back to it.
-    // Its stock is still held for them, so nothing new is held.
+    // Basket unchanged since the visitor's unfinished checkout: carry on with the
+    // next unpaid page. Its stock is still held for them, so nothing new is held.
     if (sameAsPending) {
-      window.location.assign(pending.url);
+      window.location.assign(unpaid[0].url);
       return;
     }
     setState({ status: "starting", message: "" });
     try {
-      // Basket changed: cancel the old checkout first, so the visitor doesn't
-      // compete with their own hold (it matters most for one-off pieces).
+      // Basket changed: cancel the old checkout's unpaid pages first, so the
+      // visitor doesn't compete with their own hold (it matters most for one-off pieces).
       let released = false;
       if (pending) {
-        released = await releaseCheckout(pending.session);
+        released = await releaseCheckout(pending);
         clearPendingCheckout();
       }
       try {
@@ -234,16 +241,35 @@ export default function BasketPage() {
         <p className="basket-summary__note">
           Any delivery cost is shown on the payment page before you pay. Payment is handled securely by Stripe.
         </p>
-        {pending && (
+        {new Set(order.map((line) => line.shopName || "UpsetXociety")).size > 1 && (
+          <p className="basket-summary__note">
+            Your basket is from {new Set(order.map((line) => line.shopName || "UpsetXociety")).size} shops. Each shop is
+            paid separately, so you'll pay on one Stripe page per shop, one after another. Everything is held for you
+            while you do.
+          </p>
+        )}
+        {pending && unpaid.length > 0 && (
           <p className="core-notice">
+            {paidCount > 0 && (
+              <>
+                Paid: {pending.payments.filter((payment) => payment.paid).map((payment) => payment.name || "your first payment").join(", ")}.{" "}
+                Still to pay: {unpaid.map((payment) => payment.name || "the rest").join(", ")}.{" "}
+              </>
+            )}
             Your items are held for you until {timeFormat.format(new Date(pending.expiresAt * 1000))}.{" "}
             {sameAsPending
-              ? "Checkout takes you back to your payment page."
+              ? paidCount > 0
+                ? "Continue takes you to the next payment page."
+                : "Checkout takes you back to your payment page."
               : "Checkout replaces your earlier checkout with this basket."}
           </p>
         )}
         <button type="button" className="basket-button" onClick={handleCheckout} disabled={!canCheckout}>
-          {state.status === "starting" ? "Opening checkout…" : "Checkout"}
+          {state.status === "starting"
+            ? "Opening checkout…"
+            : sameAsPending && paidCount > 0
+              ? `Continue to payment ${nextNumber} of ${pending.payments.length}`
+              : "Checkout"}
         </button>
         <div role="status" aria-live="polite">
           {state.status === "failed" && <p className="basket-error">{state.message}</p>}

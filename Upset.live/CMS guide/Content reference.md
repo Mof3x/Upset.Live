@@ -120,7 +120,8 @@ a contributor is public once credited on a published feature.
 | Price | Shown, and what buyers pay | In pounds. Empty = enquiry only. **Public on Open items** |
 | Inventory | "Only 3 left", "Sold out" | Goes down by itself on checkout. **Public on Open items** |
 | Shop (dropdown) | "From *Shop*" on the card and item page; the shop's page | Empty = the UpsetXociety house shop |
-| Show in Vault | On: listed in the Vault too. Off: Marketplace only | On by default. Editors and admins decide |
+| Show in Vault | On: listed in the Vault | **Off for new products.** Only for special pieces. Editors and admins decide |
+| Type (dropdown) | Artwork: in the Marketplace and its shop. Merch: only in its shop (on the artist's page) | Artwork by default |
 | Edition number / Edition size | "No. 4 · Edition of 50" | |
 | Description | Item page | Paragraphs |
 | Location, Notes | Not shown | Internal |
@@ -138,7 +139,9 @@ an old file table that holds no images, so use the Photo field.
 | Artist (dropdown) | "Run by …", and `/artists/<artist>/shop` | One shop per artist. Empty only for the house shop |
 | Intro | Top of the shop page | A few lines |
 | Banner | Wide image at the top of the shop page | Public while the shop is Open |
-| Ready to sell | Not shown | Set automatically once the shop's Stripe account can take payments (coming later) |
+| Ready to sell | Not shown; artists' products can be bought only while it's ticked | Set automatically when Stripe says the shop's account can take payments |
+| Stripe account id, Connect code | Never shown, never public | Filled in by the Connect Stripe button. Only an admin should clear them |
+| Connect Stripe (button) | Opens Stripe's sign-up for this shop | Send the link only to the shop's artist |
 
 ## Site Settings
 

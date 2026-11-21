@@ -18,7 +18,7 @@ The Shop becomes the **Marketplace**: a shop of shops.
 | Question | Decision |
 |---|---|
 | Cost | **Free for the collective.** Stripe Connect with "Stripe handles pricing": no platform, account or payout fees (Stripe's UK Connect pricing page, checked 17/11/2026). Each artist pays only Stripe's normal card fee (1.5% + 20p on UK cards) on their own sales |
-| Commission | None |
+| Commission | **6% of artist-shop sales** (agreed 19/11/2026, replacing "none"). Taken automatically as a Stripe *application fee* on each artist's payment page and paid into the collective's Stripe account. House sales have no fee (the money is already the collective's). Stripe's UK Connect page (checked 19/11) lists collecting fees as included with "Stripe handles pricing", with no platform fees |
 | Paying several artists | **One basket, one Checkout button.** A free Stripe payment can only go to one account, so a basket with several shops becomes one Stripe page per shop, opened **one after another** ("Payment 1 of 2"). No fees beyond the per-sale card fee |
 | House items | Kept, paid to the collective exactly as now |
 | Who edits products | Artists, their own; admins can edit everything |
@@ -120,6 +120,20 @@ Each stage can go live on its own. The house shop keeps selling throughout.
   - Once a shop has a Stripe account, the link can only continue *that* account, never swap in another. Changing
     the account needs an admin. This stops a leaked link from redirecting an artist's payouts.
   - The token is visible only to that artist and admins.
+- **Built 21/11/2026** (branch `marketplace-connect`): the Worker (simulation 177/177), the website and
+  `mk3-connect.ps1` (simulation 38/38). Not run or deployed yet.
+- **Artwork and Merch** (decided 21/11):
+  - The Marketplace lists only things for sale that are Artwork.
+  - Merch is only in its shop.
+  - Every artist page ends with their shop.
+  - The Vault shows only products marked Show in Vault, which is off by default: rare exclusives.
+- **The 6% fee:** each artist page carries `payment_intent_data[application_fee_amount]`. It is a whole number of
+  pence (Stripe takes no percentage here), worked out by the Worker as 6% of that page's total and rounded down. The
+  rate is a Worker setting (`PLATFORM_FEE_PERCENT = 6`), not a Directus field, so nobody can change it from the CMS.
+  The artist's Stripe card fee comes out of their share as well. Example: a £30 print on a UK card leaves the artist
+  £30 − £1.80 − £0.65 = £27.55. Stripe does **not** refund the fee by itself when a sale is refunded. Proposed:
+  refunds made through Stripe give the proportional 6% back, handled by the Worker from the connected-account
+  webhook. Still to test in test mode: what happens when an artist refunds from their own Stripe Dashboard.
 - **Checkout:** one Checkout holds every line, then returns one Stripe page per shop, in order (moved here from
   stage 2). The site walks the buyer through them (`/order/next`), and the basket remembers what's paid. Each artist
   shop's page is created on that artist's account (direct charge), with the same stock holds. Abandoned checkouts are released through the connected-account webhook.

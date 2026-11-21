@@ -102,7 +102,7 @@ import {
   normalizeWork,
 } from "../lib/normalise";
 import useDirectusResource from "../lib/useDirectusResource";
-import { isMarketplaceItem, MARKETPLACE_CATEGORY_SLUGS, MARKETPLACE_PATH } from "../lib/marketplace";
+import { isMarketplaceItem, MARKETPLACE_PATH } from "../lib/marketplace";
 import { recordPath } from "../lib/paths";
 import "./HomePage.css";
 import "./HomeHub.css";
@@ -240,7 +240,7 @@ export default function HomePage() {
   const marketPick = marketItems.find((item) => item.buyable) || marketItems[0];
   const market = marketPick ? asObject(marketPick, MARKETPLACE_PATH) : null;
   const vaultItems = openItems
-    .filter((item) => item.showInVault && !MARKETPLACE_CATEGORY_SLUGS.includes(item.categorySlug))
+    .filter((item) => item.showInVault)
     .map((item) => asObject(item, "/vault"));
   const reads = [...textItems, ...entryItems];
 

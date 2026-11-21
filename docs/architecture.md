@@ -53,7 +53,8 @@ Every route is registered in `src/App.jsx`.
 | `/shops/:slug` | `ShopPage` | `VaultPages.jsx` | One shop: banner, name, intro, its products |
 | `/artists/:slug/shop` | `ArtistShopPage` | `VaultPages.jsx` | The same shop page, found by the artist who runs it |
 | `/basket` | `BasketPage` | `BasketPage.jsx` | The visitor's basket and Checkout |
-| `/order/complete` | `OrderCompletePage` | `VaultPages.jsx` | Where Stripe returns a buyer after paying; empties the basket |
+| `/order/complete` | `OrderCompletePage` | `VaultPages.jsx` | Where Stripe returns a buyer after paying; marks the page paid and removes those items from the basket |
+| `/order/next` | `OrderCompletePage` | `VaultPages.jsx` | After one page of a several-shop basket: opens the next payment page |
 | `/commissions` | `CommissionsPage` | `CommissionPages.jsx` | Commission disciplines |
 | `/commissions/:discipline` | `CommissionDisciplinePage` | `CommissionPages.jsx` | One discipline, example works, enquiry form |
 | `/newsletter` | `NewsletterPage` | `FormPages.jsx` | Newsletter signup |
@@ -73,6 +74,16 @@ Notes on specific routes:
   by the query and by the Public rule. Until stage 3 (Stripe Connect), only house products can be bought: artist
   products are enquiry-only (`fromHouse` in `normalizeVaultItem`), and the checkout Worker's Directus policy can't
   see them. The plan is in `Upset.live/Marketplace plan.md`.
+- **Stage 3 (artists' Stripe accounts, Artwork/Merch).**
+  - **Buying:** an artist's product is buyable once its shop is **Ready to sell** (`payable`).
+  - **Listings:**
+    - The Marketplace lists what's **for sale** (Available with a price) and **Artwork** (`isMarketplaceItem`).
+    - Merch is only in its shop.
+    - Every artist page ends with their shop (`#shop`): everything they have for sale.
+    - The Vault shows items with Show in Vault on, which is off by default for new products.
+  - **Checkout:** a basket from several shops is paid on one Stripe page per shop. After each page Stripe returns
+    to `/order/next`, which marks it paid (`markPaid` in `lib/checkout.js`), removes those lines from the basket
+    and opens the next page. The basket shows "Paid: … Still to pay: …" and **Continue to payment N of M**.
 - **Buying** works the same in the Marketplace and the Vault. An item shows "Add to basket" when its status is Available, it
   has a price and its stock (`inventory`) is at least 1, and the site was built with `VITE_CHECKOUT_ENDPOINT`. A priced
   item with no stock shows "Sold out"; an item without a price is enquiry-only. The basket is kept in the visitor's

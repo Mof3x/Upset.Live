@@ -80,6 +80,8 @@ export default function App() {
           <Route path="/basket" element={<BasketPage />} />
           {/* Stripe returns buyers here after paying (see workers/checkout). */}
           <Route path="/order/complete" element={<OrderCompletePage />} />
+          {/* After one payment of a basket from several shops: opens the next payment page. */}
+          <Route path="/order/next" element={<OrderCompletePage />} />
           <Route path="/commissions" element={<CommissionsPage />} />
           <Route path="/commissions/:discipline" element={<CommissionDisciplinePage />} />
           <Route path="/newsletter" element={<NewsletterPage />} />

@@ -25,7 +25,7 @@ import { gateStatus, usePageTitle } from "../lib/resourceState";
 import useDirectusResource from "../lib/useDirectusResource";
 import "./CorePages.css";
 import { useBasket } from "../lib/basket";
-import { checkoutEnabled, clearPendingCheckout } from "../lib/checkout";
+import { checkoutEnabled, clearPendingCheckout, markPaid } from "../lib/checkout";
 import { contactEmail } from "../lib/forms";
 import { recordPath } from "../lib/paths";
 import {
@@ -192,8 +192,8 @@ function VaultObject({ slug, basePath, sectionLabel }) {
   const availability = availabilityLabel(item, canBuy);
   // When buying isn't possible, the price (if any) goes in the header line instead.
   const headerPrice = !canBuy && !item.soldOut ? item.priceLabel : "";
-  // Artist shops take payments from Marketplace stage 3; until then their products are enquiry-only.
-  const awaitingPayments = !item.fromHouse && item.status === "available" && item.price !== null && item.inventory > 0;
+  // An artist's shop that isn't connected to Stripe yet: its products are enquiry-only.
+  const awaitingPayments = !item.payable && item.status === "available" && item.price !== null && item.inventory > 0;
 
   return (
     <main className="core-detail page-content">
@@ -293,28 +293,87 @@ export function VaultItemPage() {
   return <VaultObject slug={slug} basePath="/vault" sectionLabel="Vault" />;
 }
 
-// /order/complete: where Stripe sends a buyer after a successful payment (the
-// success_url set by the checkout Worker). Stripe emails the receipt and the
-// order is in the Stripe Dashboard, so this page says thank you and empties the
-// basket. The session_id Stripe adds to the address isn't needed here.
+// /order/next and /order/complete: where Stripe sends a buyer after paying a page
+// (the success_url set by the checkout Worker, with ?session_id=...). A basket from
+// several shops is paid on one Stripe page per shop: this page marks the page paid,
+// takes those items out of the basket and opens the next page by itself. After the
+// last one it says thank you and lists what was bought, by shop. Each shop's Stripe
+// account emails its own receipt.
 // It lives under /order/ because /marketplace/:slug would read "complete" as an item.
 export function OrderCompletePage() {
-  usePageTitle("Thank you");
-  const { clear } = useBasket();
+  const { search } = useLocation();
+  const { remove, clear } = useBasket();
+  // Marks the paid page once, when the page opens (see markPaid in lib/checkout.js;
+  // safe to repeat). null = a checkout this browser doesn't know.
+  const [result] = useState(() => markPaid(new URLSearchParams(search).get("session_id") || ""));
+  usePageTitle(result?.next ? "Next payment" : "Thank you");
 
-  // The order is paid: empty the basket and forget the open checkout.
   useEffect(() => {
-    clear();
-    clearPendingCheckout();
-  }, [clear]);
+    if (!result) {
+      // An older checkout: it was paid, so empty the basket.
+      clear();
+      clearPendingCheckout();
+      return undefined;
+    }
+    result.payment.lines.forEach((line) => remove(line.slug));
+    if (!result.next) {
+      clearPendingCheckout();
+      // A single-page checkout from before shops: everything in it was paid.
+      if (!result.payment.lines.length) clear();
+      return undefined;
+    }
+    // Opens the next payment page by itself after a moment (the button does the same).
+    const timer = setTimeout(() => window.location.assign(result.next.url), 2500);
+    return () => clearTimeout(timer);
+  }, [result, remove, clear]);
 
+  if (result?.next) {
+    return (
+      <main className="core-page page-content">
+        <PageIntro
+          eyebrow={`Payment ${result.number - 1} of ${result.total} done`}
+          title={`Next: ${result.next.name || "your next payment"}`}
+          description={`Payment ${result.number} of ${result.total}. Taking you to its Stripe page…`}
+        />
+        <p className="core-notice">
+          <a className="basket-button" href={result.next.url}>
+            Continue to payment {result.number} of {result.total}
+          </a>
+        </p>
+        <p className="core-notice">
+          Everything else in your basket is still held for you. You can also finish later from your <Link to="/basket">basket</Link>.
+        </p>
+      </main>
+    );
+  }
+
+  const paid = result ? result.plan.payments.filter((payment) => payment.paid) : [];
   return (
     <main className="core-page page-content">
       <PageIntro
         eyebrow="Order received"
         title="Thank you"
-        description="Your payment went through. Stripe is emailing your receipt, and we will be in touch about delivery."
+        description={
+          paid.length > 1
+            ? "Your payments went through. Each shop's receipt comes by email from Stripe."
+            : "Your payment went through. Stripe is emailing your receipt, and we will be in touch about delivery."
+        }
       />
+      {result?.expired && (
+        <p className="core-notice">
+          The time to pay the other shops ran out, so those items are back in your <Link to="/basket">basket</Link> and on sale again.
+        </p>
+      )}
+      {paid.some((payment) => payment.lines.length) && (
+        <ul className="core-detail__credits" aria-label="What you bought">
+          {paid.map((payment) => (
+            <li key={payment.session}>
+              {payment.name ? `${payment.name}: ` : ""}
+              {payment.lines.map((line) => (line.quantity > 1 ? `${line.title} × ${line.quantity}` : line.title)).join(", ")}
+            </li>
+          ))}
+        </ul>
+      )}
       <p className="core-notice">
         Questions about your order? Write to {contactEmail} and include the name on your receipt.
       </p>

@@ -304,7 +304,7 @@ function priceFrom(value) {
 // when no shop is set (a house product).
 function shopOf(record) {
   const shop = isRecord(record.shop_id) ? record.shop_id : null;
-  return shop?.slug ? { slug: shop.slug, name: shop.name || shop.slug } : null;
+  return shop?.slug ? { slug: shop.slug, name: shop.name || shop.slug, readyToSell: shop.ready_to_sell === true } : null;
 }
 
 // A shop (the Directus `shops` collection). The house shop is the collective's own; it is
@@ -339,10 +339,11 @@ export function normalizeVaultItem(record = {}) {
   // An empty stock field counts as 0, so a priced item is never on sale by accident.
   const inventory = Math.max(0, Math.floor(Number(record.inventory) || 0));
   const shop = shopOf(record);
-  // House products are paid to the collective. Artist shops get online payment in Marketplace
-  // stage 3 (Stripe Connect); until then their products are enquiry-only, and the checkout
-  // Worker can't see them either.
+  // House products are paid to the collective. An artist's product is paid into the artist's own
+  // Stripe account, so it can only be bought once their shop is "Ready to sell" (the checkout
+  // Worker ticks it when Stripe allows payments). Until then it is enquiry-only.
   const fromHouse = !shop || shop.slug === HOUSE_SHOP_SLUG;
+  const payable = fromHouse || shop.readyToSell;
 
   return {
     id: record.id,
@@ -362,14 +363,19 @@ export function normalizeVaultItem(record = {}) {
     inventory,
     shop,
     fromHouse,
+    payable,
     // Off means the item is only in the Marketplace, not the Vault (editors decide; empty counts as on).
     showInVault: record.show_in_vault !== false,
+    // "artwork" (in the Marketplace and its shop) or "merch" (only in its shop). Empty counts as artwork.
+    productType: record.product_type === "merch" ? "merch" : "artwork",
+    // Listed for sale: marked available with a price (it may be sold out). Without a price it's enquiry-only.
+    forSale: status === "available" && price !== null,
     // The rule for selling, the same in the Marketplace and the Vault:
     // - buyable: marked available, has a price, at least one in stock, and its shop can take
-    //   payments (for now only the house shop, see fromHouse).
+    //   payments (the house shop, or an artist's shop that is Ready to sell; see payable).
     // - soldOut: has a price but no stock (including a unit held at checkout).
     // - no price: enquiry only, which is how a Vault piece stays off sale.
-    buyable: status === "available" && price !== null && inventory > 0 && fromHouse,
+    buyable: status === "available" && price !== null && inventory > 0 && payable,
     soldOut: status === "available" && price !== null && inventory === 0,
     edition: [
       record.edition_number ? `No. ${record.edition_number}` : "",

@@ -1,5 +1,6 @@
 # Checkout Worker for upset.live. See README.md for setup.
-# Secrets (never in this file): STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, DIRECTUS_TOKEN.
+# Secrets (never in this file): STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_CONNECT_WEBHOOK_SECRET,
+# DIRECTUS_TOKEN.
 
 name = "upset-checkout"
 main = "src/index.js"
@@ -21,7 +22,11 @@ SHIPPING_COUNTRIES = "GB"
 DIGITAL_CATEGORIES = "music-digital-releases"
 # Open checkouts one visitor (IP address) may hold at a time.
 MAX_HOLDS_PER_IP = "5"
-# Optional: a Stripe shipping rate id (shr_...) added to every physical order.
+# The collective's share of every artist-shop sale, in percent (agreed 19/11/2026). House sales have no fee.
+PLATFORM_FEE_PERCENT = "6"
+# The public site, for the links on the "Connect Stripe" pages.
+SITE_URL = "https://upset.live"
+# Optional: a Stripe shipping rate id (shr_...) added to physical house orders (artists include postage).
 # Without it, prices are treated as including postage.
 # SHIPPING_RATE_ID = ""
 
@@ -30,3 +35,29 @@ MAX_HOLDS_PER_IP = "5"
 [[kv_namespaces]]
 binding = "EVENTS"
 id = "c0e7357f0b144f748c5f6279e53b8617"
+
+# ---------------------------------------------------------------------------
+# A separate TEST copy of the Worker: `npx wrangler deploy --env test`.
+# It runs at https://upset-checkout-test.<subdomain>.workers.dev with Stripe TEST keys, so artists'
+# test accounts and test payments never touch the live Worker. It uses the same Directus (and so
+# the same stock), so test on test products and put their stock back afterwards.
+# Secrets are per environment: `npx wrangler secret put STRIPE_SECRET_KEY --env test`, etc.
+[env.test]
+name = "upset-checkout-test"
+workers_dev = true
+preview_urls = false
+
+[env.test.vars]
+DIRECTUS_URL = "https://cms.upset.live"
+ALLOWED_ORIGINS = "http://localhost:5173"
+CURRENCY = "gbp"
+SHIPPING_COUNTRIES = "GB"
+DIGITAL_CATEGORIES = "music-digital-releases"
+MAX_HOLDS_PER_IP = "5"
+PLATFORM_FEE_PERCENT = "6"
+SITE_URL = "http://localhost:5173"
+
+# Its own storage: `npx wrangler kv namespace create EVENTS --env test`, then paste the id here.
+[[env.test.kv_namespaces]]
+binding = "EVENTS"
+id = "REPLACE_WITH_TEST_EVENTS_NAMESPACE_ID"
