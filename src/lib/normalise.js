@@ -331,8 +331,13 @@ export function normalizeVaultItem(record = {}) {
   const description = bodyToParagraphs(record.description);
   // The item's photo is vault_items.image_file_id (a directus_files id), served
   // from /assets like a work's thumbnail. The page shows gallery[0] as its lead image.
-  const photo = getMediaUrl(record.image_file_id);
-  const gallery = photo ? [{ url: photo, alt: getMediaAlt(record.image_file_id, record.title || "Object image"), caption: "" }] : [];
+  // A product can sell a work (work_id). Its own title and photo come first; when they're empty,
+  // the work's are used, so "selling a work" only needs the work picked, a Type, price and stock.
+  const work = isRecord(record.work_id) && record.work_id.slug ? record.work_id : null;
+  const title = record.title || work?.title || "";
+  const photoId = record.image_file_id || work?.thumbnail_file_id || null;
+  const photo = getMediaUrl(photoId);
+  const gallery = photo ? [{ url: photo, alt: getMediaAlt(photoId, title || "Object image"), caption: "" }] : [];
   const editionSize = record.edition_size || null;
   const status = record.status || "";
   const price = priceFrom(record.price);
@@ -348,7 +353,8 @@ export function normalizeVaultItem(record = {}) {
   return {
     id: record.id,
     slug: record.slug || "",
-    title: record.title || "Untitled object",
+    title: title || "Untitled object",
+    work: work ? { slug: work.slug, title: work.title || "" } : null,
     category: category.name,
     categorySlug: category.slug,
     description,
@@ -364,10 +370,12 @@ export function normalizeVaultItem(record = {}) {
     shop,
     fromHouse,
     payable,
-    // Off means the item is only in the Marketplace, not the Vault (editors decide; empty counts as on).
-    showInVault: record.show_in_vault !== false,
-    // "artwork" (in the Marketplace and its shop) or "merch" (only in its shop). Empty counts as artwork.
-    productType: record.product_type === "merch" ? "merch" : "artwork",
+    // The product's Type decides where it is listed:
+    //   "artwork" -> the Marketplace (main shop);  "merch" (Artist merchandise) -> only its shop;
+    //   "vault" (Vault item) -> the Vault. Every type is listed in its artist's shop when for sale.
+    // Empty or unknown counts as artwork.
+    productType: ["merch", "vault"].includes(record.product_type) ? record.product_type : "artwork",
+    showInVault: record.product_type === "vault",
     // Listed for sale: marked available with a price (it may be sold out). Without a price it's enquiry-only.
     forSale: status === "available" && price !== null,
     // The rule for selling, the same in the Marketplace and the Vault:

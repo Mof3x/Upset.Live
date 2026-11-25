@@ -120,8 +120,9 @@ a contributor is public once credited on a published feature.
 | Price | Shown, and what buyers pay | In pounds. Empty = enquiry only. **Public on Open items** |
 | Inventory | "Only 3 left", "Sold out" | Goes down by itself on checkout. **Public on Open items** |
 | Shop (dropdown) | "From *Shop*" on the card and item page; the shop's page | Empty = the UpsetXociety house shop |
-| Show in Vault | On: listed in the Vault | **Off for new products.** Only for special pieces. Editors and admins decide |
-| Type (dropdown) | Artwork: in the Marketplace and its shop. Merch: only in its shop (on the artist's page) | Artwork by default |
+| Type (dropdown) | **Artwork:** the Marketplace (main shop). **Artist merchandise:** only its artist's shop. **Vault item:** only the Vault. Every type also appears in its artist's shop when for sale | Artwork by default. Vault items are rare exclusives |
+| Show in Vault | Hidden, no longer used (Type decides) | Kept so old values aren't lost |
+| Work (dropdown) | The work's page lists the product under "For sale"; the product page links to the work | Optional. Empty Title or Photo use the work's |
 | Edition number / Edition size | "No. 4 · Edition of 50" | |
 | Description | Item page | Paragraphs |
 | Location, Notes | Not shown | Internal |

@@ -38,8 +38,9 @@
 //                         - checkout.session.expired: stock goes back, as above;
 //                         - account.updated: ticks or unticks the shop's
 //                           "Ready to sell" in Directus;
-//                         - charge.refunded: gives back the matching part of
-//                           the 6% fee, so a refund costs the artist nothing extra.
+//                         - charge.refunded: only when REFUND_PLATFORM_FEE is
+//                           "true", gives back the matching part of the 6% fee.
+//                           It is "false": the collective keeps its 6% on refunds.
 //
 //   GET  /connect?shop=<id>&token=<token>
 //                         The "Connect Stripe" link on a shop in Directus. Starts
@@ -103,6 +104,9 @@ const SLUG_MAX_LENGTH = 200;
 const MAX_CONNECTS_PER_IP_HOUR = 20;
 
 const STRIPE_API = "https://api.stripe.com";
+// Artists' accounts use Stripe's Accounts v2 API (new Connect platforms must). It needs a pinned
+// version; STRIPE_V2_VERSION in wrangler.toml overrides this default.
+const STRIPE_V2_VERSION = "2026-11-18.endive";
 const ACCOUNT_ID = /^acct_[A-Za-z0-9]{1,100}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -368,7 +372,9 @@ async function handleWebhook(request, env, { connect }) {
   } else if (event.type === "account.updated") {
     await syncShopReady(env, event.account);
   } else if (event.type === "charge.refunded") {
-    await refundPlatformFee(env, event);
+    // The collective's decision (22/11/2026): the 6% is kept when a sale is refunded.
+    // Set REFUND_PLATFORM_FEE = "true" in wrangler.toml to give it back instead.
+    if (String(env.REFUND_PLATFORM_FEE).toLowerCase() === "true") await refundPlatformFee(env, event);
   }
 
   // Only remember the whole event once everything in it is done.
@@ -415,14 +421,14 @@ function holdsFrom(value) {
 async function syncShopReady(env, accountId) {
   const shop = await readShopByAccount(env, accountId);
   if (!shop) return;
-  const account = await stripe(env, "GET", `/v1/accounts/${accountId}`);
-  await setShopReady(env, shop, isReady(account));
+  await setShopReady(env, shop, await accountReady(env, accountId));
 }
 
-// Ready to sell = Stripe lets the account take card payments and the artist
-// has finished sign-up.
-function isReady(account) {
-  return account?.charges_enabled === true && account?.details_submitted === true;
+// Ready to sell = Stripe has switched on card payments for the artist's account
+// (Accounts v2: configuration.merchant.capabilities.card_payments.status is "active").
+async function accountReady(env, accountId) {
+  const account = await stripeV2(env, "GET", `/v2/core/accounts/${accountId}?include=configuration.merchant`);
+  return account?.configuration?.merchant?.capabilities?.card_payments?.status === "active";
 }
 
 async function setShopReady(env, shop, ready) {
@@ -462,8 +468,7 @@ async function handleConnect(request, env) {
   if (account) {
     // Already connected and able to take payments: nothing more to do here.
     // (Stopping here also means a leaked link can't reopen sign-up.)
-    const current = await stripe(env, "GET", `/v1/accounts/${account}`);
-    if (isReady(current)) {
+    if (await accountReady(env, account)) {
       await setShopReady(env, shop, true);
       return connectedPage(env, shop);
     }
@@ -474,17 +479,16 @@ async function handleConnect(request, env) {
   // Send the artist to Stripe's own sign-up pages for this account.
   const workerOrigin = new URL(request.url).origin;
   const query = linkQuery(shop);
-  const link = await stripe(
-    env,
-    "POST",
-    "/v1/account_links",
-    new URLSearchParams({
-      account,
+  const link = await stripeV2(env, "POST", "/v2/core/account_links", {
+    account,
+    use_case: {
       type: "account_onboarding",
-      refresh_url: `${workerOrigin}/connect?${query}`,
-      return_url: `${workerOrigin}/connect/done?${query}`,
-    })
-  );
+      account_onboarding: {
+        refresh_url: `${workerOrigin}/connect?${query}`,
+        return_url: `${workerOrigin}/connect/done?${query}`,
+      },
+    },
+  });
   if (typeof link?.url !== "string" || !link.url.startsWith("https://connect.stripe.com/")) throw new Error("Stripe sent no sign-up link");
   return Response.redirect(link.url, 303);
 }
@@ -495,8 +499,7 @@ async function handleConnectDone(request, env) {
   const shop = await shopFromLink(request, env);
   if (!shop || !shop.stripe_account_id) return invalidLink();
 
-  const account = await stripe(env, "GET", `/v1/accounts/${shop.stripe_account_id}`);
-  const ready = isReady(account);
+  const ready = await accountReady(env, shop.stripe_account_id);
   await setShopReady(env, shop, ready);
   if (ready) return connectedPage(env, shop);
   const workerOrigin = new URL(request.url).origin;
@@ -534,16 +537,16 @@ async function shopFromLink(request, env) {
 // stores it on the shop, but only if the shop has no account yet. If two
 // clicks race, the Idempotency-Key makes Stripe answer both with the same account.
 async function createConnectedAccount(env, shop) {
-  const params = new URLSearchParams({
-    country: "GB",
-    "controller[fees][payer]": "account",
-    "controller[losses][payments]": "stripe",
-    "controller[requirement_collection]": "stripe",
-    "controller[stripe_dashboard][type]": "full",
-    "metadata[shop_id]": shop.id,
-    "metadata[shop_slug]": shop.slug || "",
-  });
-  const created = await stripe(env, "POST", "/v1/accounts", params, { idempotencyKey: `connect-account-${shop.id}` });
+  const body = {
+    display_name: shop.name || shop.slug || "Artist shop",
+    dashboard: "full",
+    identity: { country: "gb" },
+    configuration: { merchant: { capabilities: { card_payments: { requested: true } } } },
+    // Stripe charges its card fees to the artist directly and covers losses. Fixed once set.
+    defaults: { responsibilities: { fees_collector: "stripe", losses_collector: "stripe" } },
+    metadata: { shop_id: shop.id, shop_slug: shop.slug || "" },
+  };
+  const created = await stripeV2(env, "POST", "/v2/core/accounts", body, { idempotencyKey: `connect-account-${shop.id}` });
   if (!ACCOUNT_ID.test(created?.id || "")) throw new Error("Stripe sent no account id");
 
   // Compare-and-set: only fills an EMPTY account field, so an existing account
@@ -631,6 +634,8 @@ async function directus(env, path, init = {}) {
 
 // Finds one item that is open to the public and marked "available", with its
 // shop. Returns null when there's no such item.
+// A product can be linked to a work (work_id). If the product's own title or
+// photo is empty, the work's is used, the same way the website shows it.
 async function readItem(env, slug) {
   const params = new URLSearchParams({
     "filter[slug][_eq]": slug,
@@ -639,11 +644,19 @@ async function readItem(env, slug) {
     fields: [
       "id,slug,title,price,inventory,image_file_id,category_id.slug",
       "shop_id.id,shop_id.slug,shop_id.name,shop_id.status,shop_id.artist_id,shop_id.ready_to_sell,shop_id.stripe_account_id",
+      "work_id.title,work_id.thumbnail_file_id",
     ].join(","),
     limit: "1",
   });
   const rows = await directus(env, `/items/vault_items?${params}`);
-  return Array.isArray(rows) && rows.length ? rows[0] : null;
+  const row = Array.isArray(rows) && rows.length ? rows[0] : null;
+  if (!row) return null;
+  const work = row.work_id && typeof row.work_id === "object" ? row.work_id : null;
+  return {
+    ...row,
+    title: row.title || work?.title || "",
+    image_file_id: row.image_file_id || work?.thumbnail_file_id || null,
+  };
 }
 
 // Reads an item's current stock.
@@ -707,6 +720,23 @@ async function stripe(env, method, path, params = null, { account = null, idempo
   if (account) headers["Stripe-Account"] = account;
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   const response = await fetch(`${STRIPE_API}${path}`, { method, headers, body: params || undefined });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error(`Stripe ${method} ${path.split("?")[0]} failed with ${response.status}: ${result?.error?.message || "no message"}`);
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+// One Stripe API v2 call (JSON in and out, with a pinned Stripe-Version). Used for
+// artists' accounts and sign-up links. Same error handling as stripe().
+async function stripeV2(env, method, path, body = null, { idempotencyKey = null } = {}) {
+  if (!env.STRIPE_SECRET_KEY) throw new Error("STRIPE_SECRET_KEY is not set");
+  const headers = { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, "Stripe-Version": env.STRIPE_V2_VERSION || STRIPE_V2_VERSION };
+  if (body) headers["Content-Type"] = "application/json";
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+  const response = await fetch(`${STRIPE_API}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
   const result = await response.json().catch(() => null);
   if (!response.ok) {
     const error = new Error(`Stripe ${method} ${path.split("?")[0]} failed with ${response.status}: ${result?.error?.message || "no message"}`);

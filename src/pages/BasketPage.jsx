@@ -40,11 +40,14 @@ const lineNotes = {
 //   soldout     -> priced, but no stock (or all of it is held at a checkout)
 //   reduced     -> fewer left than the basket asks for; the rest is ordered
 //   ok          -> ready to order
-function checkLine(line, live, gate) {
+// `held` is how many of this item the visitor's own open checkout is holding: those
+// units are off the live stock, but they are this visitor's, so they still count.
+// (Without this, a one-off held for the next payment page would look sold out.)
+function checkLine(line, live, gate, held = 0) {
   if (gate !== "success") return { ...line, state: "checking", max: line.quantity, unitPrice: null };
   if (!live || (!live.buyable && !live.soldOut)) return { ...line, state: "unavailable", max: 0, unitPrice: null };
-  if (live.soldOut) return { ...line, state: "soldout", max: 0, unitPrice: live.price };
-  const max = Math.min(live.inventory, MAX_QUANTITY);
+  if (live.soldOut && held <= 0) return { ...line, state: "soldout", max: 0, unitPrice: live.price };
+  const max = Math.min(live.inventory + held, MAX_QUANTITY);
   return {
     ...line,
     state: line.quantity > max ? "reduced" : "ok",
@@ -138,16 +141,19 @@ export default function BasketPage() {
     );
   }
 
-  const checked = lines.map((line) => checkLine(line, items.data.find((item) => item.slug === line.slug), gate));
+  // A checkout the visitor opened earlier and hasn't finished paying (see lib/checkout.js).
+  // A basket with several shops is paid on several Stripe pages; paid ones have
+  // already left the basket. Its unpaid pages still hold stock for this visitor.
+  const pending = getPendingCheckout();
+  const unpaid = unpaidPayments(pending);
+  const heldBySlug = new Map(unpaid.flatMap((payment) => payment.lines).map((line) => [line.slug, line.quantity]));
+  const checked = lines.map((line) =>
+    checkLine(line, items.data.find((item) => item.slug === line.slug), gate, heldBySlug.get(line.slug) || 0)
+  );
   const order = checked.filter((line) => line.state === "ok" || line.state === "reduced");
   const left = checked.length - order.length;
   const subtotal = order.reduce((total, line) => total + line.unitPrice * line.quantity, 0);
   const orderLines = order.map(({ slug, quantity, title }) => ({ slug, quantity, title }));
-  // A checkout the visitor opened earlier and hasn't finished paying (see lib/checkout.js).
-  // A basket with several shops is paid on several Stripe pages; paid ones have
-  // already left the basket.
-  const pending = getPendingCheckout();
-  const unpaid = unpaidPayments(pending);
   const paidCount = pending ? pending.payments.length - unpaid.length : 0;
   const sameAsPending = unpaid.length > 0 && pendingSignature(pending) === basketSignature(orderLines);
   const nextNumber = pending ? pending.payments.length - unpaid.length + 1 : 1;

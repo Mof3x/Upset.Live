@@ -70,6 +70,9 @@ function resetWorld() {
     { id: "i-a2", slug: "a2", title: "A2", price: "1.00", inventory: 9, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-a2" },
     { id: "i-a3", slug: "a3", title: "A3", price: "1.00", inventory: 9, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-a3" },
     { id: "i-a4", slug: "a4", title: "A4", price: "1.00", inventory: 9, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-a4" },
+    // A product linked to a work, with no title or photo of its own: the work's are used.
+    { id: "i-work", slug: "from-a-work", title: "", price: "60.00", inventory: 2, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, work: { title: "Siesta", thumbnail_file_id: "1a2b3c4d-1111-4222-8333-444455556666" } },
+    { id: "i-work2", slug: "own-title", title: "Own Title", price: "5.00", inventory: 2, image_file_id: "9a2b3c4d-1111-4222-8333-444455556666", status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, work: { title: "Work Title", thumbnail_file_id: "1a2b3c4d-1111-4222-8333-444455556666" } },
     { id: "i-a5", slug: "a5", title: "A5", price: "1.00", inventory: 9, status: "available", vault_classification: "open_public", category_id: { slug: "prints" }, shop: "s-a5" },
   ];
   const shop = (id, slug, artist, extra = {}) => ({ id, slug, name: slug.toUpperCase(), status: "open", artist_id: artist, ready_to_sell: true, stripe_account_id: `acct_${slug.replace(/-/g, "")}`, connect_token: null, ...extra });
@@ -124,7 +127,10 @@ function pick(entry, fields) {
   const out = {};
   for (const field of fields) {
     if (field === "category_id.slug") out.category_id = { slug: entry.category_id?.slug };
-    else if (field.startsWith("shop_id.")) {
+    else if (field.startsWith("work_id.")) {
+      if (!entry.work) out.work_id = null;
+      else out.work_id = { ...(out.work_id || {}), [field.slice(8)]: entry.work[field.slice(8)] ?? null };
+    } else if (field.startsWith("shop_id.")) {
       const shop = shopOf(entry);
       if (!shop) out.shop_id = null;
       else if (out.shop_id !== null) out.shop_id = { ...(out.shop_id || {}), [field.slice(8)]: shop[field.slice(8)] ?? null };
@@ -216,8 +222,11 @@ async function fakeStripe(url, init) {
   if (init.headers?.Authorization !== `Bearer ${STRIPE_KEY}`) return jsonResponse({ error: { message: "bad key" } }, 401);
   const acting = init.headers?.["Stripe-Account"] || null;
   const method = init.method || "GET";
-  if (url.pathname === "/v1/accounts" && method === "POST") {
-    const params = new URLSearchParams(String(init.body));
+  if (url.pathname.startsWith("/v2/") && !/^\d{4}-\d{2}-\d{2}\.\w+$/.test(init.headers?.["Stripe-Version"] || "")) {
+    return jsonResponse({ error: { message: "v2 needs a Stripe-Version" } }, 400);
+  }
+  if (url.pathname === "/v2/core/accounts" && method === "POST") {
+    const params = JSON.parse(String(init.body));
     const key = init.headers["Idempotency-Key"];
     const previous = accountCreates.find((entry) => entry.key === key);
     accountCreates.push({ params, key });
@@ -227,15 +236,19 @@ async function fakeStripe(url, init) {
     if (!accounts.has(id)) accounts.set(id, { charges_enabled: false, details_submitted: false });
     return jsonResponse({ id });
   }
-  const account = url.pathname.match(/^\/v1\/accounts\/(acct_\w+)$/);
+  const account = url.pathname.match(/^\/v2\/core\/accounts\/(acct_\w+)$/);
   if (account && method === "GET") {
     const found = accounts.get(account[1]);
-    return found ? jsonResponse({ id: account[1], ...found }) : jsonResponse({ error: { message: "no such account" } }, 404);
+    if (!found) return jsonResponse({ error: { message: "no such account" } }, 404);
+    // v2 shape: card payments are "active" once Stripe allows charges.
+    const status = found.charges_enabled && found.details_submitted ? "active" : "restricted";
+    return jsonResponse({ id: account[1], configuration: { merchant: { capabilities: { card_payments: { status } } } } });
   }
-  if (url.pathname === "/v1/account_links") {
-    const params = new URLSearchParams(String(init.body));
-    accountLinks.push(params);
-    return jsonResponse({ url: `https://connect.stripe.com/setup/s/${params.get("account")}/x` });
+  if (url.pathname === "/v2/core/account_links") {
+    const body = JSON.parse(String(init.body));
+    const onboarding = body.use_case?.account_onboarding || {};
+    accountLinks.push({ get: (key) => ({ account: body.account, type: body.use_case?.type, return_url: onboarding.return_url, refresh_url: onboarding.refresh_url, configurations: (onboarding.configurations || []).join() })[key] });
+    return jsonResponse({ url: `https://connect.stripe.com/setup/s/${body.account}/x` });
   }
   const fee = url.pathname.match(/^\/v1\/application_fees\/(fee_\w+)(\/refunds)?$/);
   if (fee) {
@@ -303,6 +316,7 @@ function makeEnv(overrides = {}) {
     STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
     STRIPE_CONNECT_WEBHOOK_SECRET: CONNECT_SECRET,
     PLATFORM_FEE_PERCENT: "6",
+    REFUND_PLATFORM_FEE: "true",
     SITE_URL: "https://upset.live",
     DIRECTUS_TOKEN: TOKEN,
     EVENTS: makeKv(),
@@ -873,10 +887,11 @@ resetWorld();
   check("the house shop can't be connected -> 404", r.status === 404 && accountCreates.length === 0);
   r = await link(NEW, TOKEN_NEW);
   const newShop = shops.find((shop) => shop.id === NEW);
-  check("first visit: one account created (artist pays Stripe's fees, full dashboard, GB)", accountCreates.length === 1 && accountCreates[0].params.get("controller[fees][payer]") === "account" && accountCreates[0].params.get("controller[stripe_dashboard][type]") === "full" && accountCreates[0].params.get("country") === "GB" && accountCreates[0].key === `connect-account-${NEW}`);
+  const made = accountCreates[0]?.params;
+  check("first visit: one v2 account (Stripe collects fees and losses, full dashboard, GB, card payments)", accountCreates.length === 1 && made.defaults.responsibilities.fees_collector === "stripe" && made.defaults.responsibilities.losses_collector === "stripe" && made.dashboard === "full" && made.identity.country === "gb" && made.configuration.merchant.capabilities.card_payments.requested === true && made.metadata.shop_id === NEW && accountCreates[0].key === `connect-account-${NEW}`);
   check("its id stored on the shop", newShop.stripe_account_id === "acct_new1");
   check("redirected (303) to Stripe's sign-up", r.status === 303 && r.headers.get("Location").startsWith("https://connect.stripe.com/"));
-  check("sign-up returns to /connect/done and refreshes to /connect, same shop and token", accountLinks[0].get("return_url") === `${WORKER_ORIGIN}/connect/done?shop=${NEW}&token=${TOKEN_NEW}` && accountLinks[0].get("refresh_url") === `${WORKER_ORIGIN}/connect?shop=${NEW}&token=${TOKEN_NEW}` && accountLinks[0].get("type") === "account_onboarding");
+  check("sign-up returns to /connect/done and refreshes to /connect, same shop and token", accountLinks[0].get("return_url") === `${WORKER_ORIGIN}/connect/done?shop=${NEW}&token=${TOKEN_NEW}` && accountLinks[0].get("refresh_url") === `${WORKER_ORIGIN}/connect?shop=${NEW}&token=${TOKEN_NEW}` && accountLinks[0].get("type") === "account_onboarding" && !accountLinks[0].get("configurations"));
   r = await link(NEW, TOKEN_NEW);
   check("second visit continues the SAME account (no new account)", accountCreates.length === 1 && accountLinks[1].get("account") === "acct_new1");
   r = await link(NEW, TOKEN_NEW, "/connect/done");
@@ -917,6 +932,30 @@ resetWorld();
   check("21st /connect from one address in an hour -> 429", last.status === 429);
   r = await call(env, { method: "POST", path: `/connect?shop=${NEW}&token=${TOKEN_NEW}`, origin: null });
   check("POST /connect -> 405", r.status === 405);
+}
+
+// The collective's setting: keep the 6% on refunds (REFUND_PLATFORM_FEE = "false")
+resetWorld();
+{
+  for (const setting of ["false", undefined, "no"]) {
+    const env = makeEnv({ REFUND_PLATFORM_FEE: setting });
+    fees.set("fee_k", { amount: 180, amount_refunded: 0 });
+    const r = await connectWebhook(env, fromConnect(`evt_keep_${setting}`, "charge.refunded", "acct_gor1", { amount: 3000, amount_refunded: 3000, application_fee: "fee_k" }));
+    check(`REFUND_PLATFORM_FEE=${setting}: refund acknowledged, the 6% is kept`, r.status === 200 && feeRefunds.length === 0 && fees.get("fee_k").amount_refunded === 0);
+  }
+}
+
+// Products linked to a work
+resetWorld();
+{
+  const env = makeEnv();
+  const r = await call(env, { body: basket(["from-a-work"], ["own-title"]) });
+  const p = stripeCalls[0];
+  check("a product with no title of its own sells under its work's title and photo", r.status === 200 && p.get("line_items[0][price_data][product_data][name]") === "Siesta" && p.get("line_items[0][price_data][product_data][images][0]") === "https://cms.test/assets/1a2b3c4d-1111-4222-8333-444455556666");
+  check("a product's own title and photo win over the work's", p.get("line_items[1][price_data][product_data][name]") === "Own Title" && p.get("line_items[1][price_data][product_data][images][0]") === "https://cms.test/assets/9a2b3c4d-1111-4222-8333-444455556666");
+  item("i-work").work = null;
+  const none = await call(env, { ip: "4.3.2.1", body: basket(["from-a-work"]) });
+  check("no title anywhere (no work either) -> not_available", none.status === 404 && none.json?.unavailable?.join() === "from-a-work");
 }
 
 // End to end: a mixed basket where the buyer pays one shop and abandons the other

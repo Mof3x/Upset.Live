@@ -117,14 +117,18 @@ const vaultItemFields = [
   "image_file_id",
   "category_id.name",
   "category_id.slug",
-  // The shop that sells it (empty = the house shop), whether it's also in the Vault, and
-  // whether it's Artwork (in the Marketplace) or Merch (only in its shop).
-  "show_in_vault",
+  // The shop that sells it (empty = the house shop) and its Type: Artwork (Marketplace),
+  // Artist merchandise (only its shop) or Vault item (the Vault). See normalizeVaultItem.
   "product_type",
   "shop_id.slug",
   "shop_id.name",
   // Ticked by the checkout Worker once the shop's Stripe account can take payments (stage 3).
   "shop_id.ready_to_sell",
+  // The work this product sells, if any: its title and photo stand in for the product's own when
+  // those are left empty, and the work's page lists it under "For sale".
+  "work_id.slug",
+  "work_id.title",
+  "work_id.thumbnail_file_id",
 ];
 
 // Shops (Marketplace stage 2). Public can read open shops only; the Stripe fields are never public.
@@ -510,6 +514,15 @@ export async function getOpenVaultItemBySlug(slug, options = {}) {
   if (!item) return null;
   await attachVaultRelations(item, options);
   return item;
+}
+
+// The open products that sell a published work (the work's page lists them under "For sale").
+export async function getOpenProductsForWork(workSlug, options = {}) {
+  const items = await getCollection(
+    "vault_items",
+    collectionOptions(vaultItemFields, { ...openVault, "filter[work_id][slug][_eq]": workSlug, sort: "title" }, options)
+  );
+  return attachVaultRelations(items || [], options);
 }
 
 export function getOpenShops(options = {}) {

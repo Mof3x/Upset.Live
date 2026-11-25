@@ -180,17 +180,30 @@ The Marketplace is a shop of shops. Each artist can run a shop (**Shops** collec
 - Products from artists' shops are always in the Marketplace. They're in the Vault only when **Show in Vault** is on.
   It's on by default, so switch it off for things that belong only in the Marketplace.
 - **Where things show up:**
-  - The **Marketplace** lists what's for sale (Available, with a price) and has **Type: Artwork**.
-  - **Merch** only appears in its shop, at the bottom of the artist's page.
-  - The **Vault** only shows products with **Show in Vault** on. It's off for new products: keep it for rare,
-    special pieces.
+  - Every product has a **Type**:
+    - **Artwork** is listed in the **Marketplace** (the main shop) when it's for sale (Available, with a price).
+    - **Artist merchandise** is listed only in its artist's shop.
+    - **Vault item** is listed only in the **Vault**. Keep it for rare, special pieces.
+  - An artist's shop, at the bottom of their artist page, lists **everything** they have for sale, whatever the
+    Type.
+  - **Selling a work:**
+    1. Create a product and pick the work in its **Work** field.
+    2. Leave **Title** and **Photo** empty to use the work's.
+    3. Set the Type, Price and Inventory, and the Shop.
+
+    The work's page then shows it under **For sale**. One work can have several products, such as the original as
+    a Vault item and prints as Artist merchandise. Things that aren't a work, like a T-shirt, simply leave Work
+    empty.
+  - Wherever it's listed, everything goes into one basket. The buyer presses Checkout once and pays on one Stripe
+    page per shop.
 - **Getting paid:** each artist is paid into their own Stripe account.
   1. On the shop, press **Connect Stripe** (save the shop first). It opens Stripe's sign-up, where the artist enters
      their own ID and bank details.
   2. When Stripe is happy, **Ready to sell** ticks itself and the artist's products can be bought.
   3. Until then, they show their price with a "Request information" form.
-- **The 6%:** the collective keeps 6% of each artist sale. Stripe takes it automatically, and gives it back if the
-  sale is refunded. The artist also pays Stripe's card fee from their share.
+- **The 6%:** the collective keeps 6% of each artist sale, taken automatically by Stripe. It is **not** returned
+  if the artist refunds the sale, and Stripe doesn't return its card fee either. The artist pays Stripe's card fee
+  from their share. Tell artists this before they connect.
 - **Changing an artist's Stripe account** is an admin job: clear the shop's Stripe account id, untick Ready to sell
   and give the shop a new connect code, then send the new link.
 

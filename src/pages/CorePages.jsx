@@ -14,15 +14,18 @@ import Prose from "../components/ui/Prose";
 import TagList from "../components/ui/TagList";
 import TextLink from "../components/ui/TextLink";
 import AudioPlayer from "../components/audio/AudioPlayer";
+import VaultItemCard from "../components/cards/VaultItemCard";
 import ListenLinks from "../components/audio/ListenLinks";
 import {
   getPublishedArtists,
   getPublishedTextBySlug,
   getPublishedTexts,
+  getOpenProductsForWork,
   getPublishedWorkBySlug,
   getPublishedWorks,
 } from "../lib/queries";
-import { normalizeArtist, normalizeText, normalizeWork } from "../lib/normalise";
+import { MARKETPLACE_PATH } from "../lib/marketplace";
+import { normalizeArtist, normalizeText, normalizeVaultItem, normalizeWork } from "../lib/normalise";
 import { gateStatus, usePageTitle } from "../lib/resourceState";
 import useDirectusResource from "../lib/useDirectusResource";
 import "./CorePages.css";
@@ -195,6 +198,13 @@ export function WorkPage() {
     normalizeWork,
     `${slug}:${categorySlug}`
   );
+  // Products that sell this work (prints, the original...). Secondary: the work still shows if this fails.
+  const products = useDirectusResource(
+    ({ signal }) => getOpenProductsForWork(slug, { signal }),
+    [],
+    normalizeVaultItem,
+    `work-products:${slug}`
+  );
   usePageTitle(work?.title || "Work");
 
   const gate = gateStatus(workResource);
@@ -211,6 +221,7 @@ export function WorkPage() {
     ["Category", work.type !== "Work" ? work.type : ""],
   ].filter(([, value]) => value);
   const moreWorks = categoryWorks.filter((item) => item.slug !== work.slug).slice(0, 4);
+  const forSale = products.status === "success" ? products.data.filter((item) => item.forSale) : [];
 
   return (
     <main className="core-detail page-content">
@@ -285,6 +296,17 @@ export function WorkPage() {
           <h2>More {work.type.toLowerCase()}</h2>
           <CardGrid min="200px">
             {moreWorks.map((item) => <WorkCard key={item.slug} {...item} />)}
+          </CardGrid>
+        </section>
+      )}
+
+      {forSale.length > 0 && (
+        <section className="core-section" aria-labelledby="work-for-sale">
+          <h2 id="work-for-sale">For sale</h2>
+          <CardGrid min="200px">
+            {forSale.map((item) => (
+              <VaultItemCard key={item.slug} {...item} basePath={MARKETPLACE_PATH} />
+            ))}
           </CardGrid>
         </section>
       )}

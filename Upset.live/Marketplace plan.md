@@ -122,7 +122,16 @@ Each stage can go live on its own. The house shop keeps selling throughout.
   - The token is visible only to that artist and admins.
 - **Built 21/11/2026** (branch `marketplace-connect`): the Worker (simulation 177/177), the website and
   `mk3-connect.ps1` (simulation 38/38). Not run or deployed yet.
-- **Artwork and Merch** (decided 21/11):
+- **Refunds (decided 22/11, replacing 19/11):** the collective **keeps** its 6% when a sale is refunded. A Worker
+  setting (`REFUND_PLATFORM_FEE = "false"`) controls it; the refund-the-fee code stays in place but switched off.
+- **Three types (decided 22/11, replacing Show in Vault):**
+  - **Artwork** goes in the Marketplace.
+  - **Artist merchandise** goes only in its artist's shop.
+  - **Vault item** goes only in the Vault.
+  - Artists' shops (on their artist pages) list everything they have for sale.
+  - The Studio is in English (UK).
+  - Directus script `mk3b-types.ps1`.
+- **Artwork and Merch** (decided 21/11, superseded by the three types):
   - The Marketplace lists only things for sale that are Artwork.
   - Merch is only in its shop.
   - Every artist page ends with their shop.

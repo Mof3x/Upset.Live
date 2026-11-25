@@ -86,7 +86,7 @@ export function VaultPage() {
 
   if (gate !== "success") return <PageState status={gate} />;
 
-  // The Vault lists the open items an editor left (or switched) on with "Show in Vault".
+  // The Vault lists the open products whose Type is Vault item.
   const vaultItems = items.data.filter((item) => item.showInVault);
   const categories = ["All", ...new Set(vaultItems.map((item) => item.category).filter(Boolean))];
   const visible =
@@ -212,6 +212,11 @@ function VaultObject({ slug, basePath, sectionLabel }) {
           {item.shop && (
             <p className="core-detail__credits">
               From <Link to={recordPath(SHOPS_PATH, item.shop.slug)}>{item.shop.name}</Link>
+            </p>
+          )}
+          {item.work && (
+            <p className="core-detail__credits">
+              The work: <Link to={recordPath("/works", item.work.slug)}>{item.work.title || "see the work"}</Link>
             </p>
           )}
           {item.artists.length > 0 && (

@@ -24,6 +24,8 @@ DIGITAL_CATEGORIES = "music-digital-releases"
 MAX_HOLDS_PER_IP = "5"
 # The collective's share of every artist-shop sale, in percent (agreed 19/11/2026). House sales have no fee.
 PLATFORM_FEE_PERCENT = "6"
+# Give the 6% back when an artist refunds a sale? "false" = the collective keeps it (decided 22/11/2026).
+REFUND_PLATFORM_FEE = "false"
 # The public site, for the links on the "Connect Stripe" pages.
 SITE_URL = "https://upset.live"
 # Optional: a Stripe shipping rate id (shr_...) added to physical house orders (artists include postage).
@@ -49,15 +51,18 @@ preview_urls = false
 
 [env.test.vars]
 DIRECTUS_URL = "https://cms.upset.live"
-ALLOWED_ORIGINS = "http://localhost:5173"
+ALLOWED_ORIGINS = "http://localhost:5173,http://localhost:5174,http://localhost:5180"
 CURRENCY = "gbp"
 SHIPPING_COUNTRIES = "GB"
 DIGITAL_CATEGORIES = "music-digital-releases"
 MAX_HOLDS_PER_IP = "5"
 PLATFORM_FEE_PERCENT = "6"
-SITE_URL = "http://localhost:5173"
+REFUND_PLATFORM_FEE = "false"
+# Links on the Connect pages go to the real site (the shop exists there too); localhost:5173 may be
+# another project on this computer.
+SITE_URL = "https://upset.live"
 
 # Its own storage: `npx wrangler kv namespace create EVENTS --env test`, then paste the id here.
 [[env.test.kv_namespaces]]
 binding = "EVENTS"
-id = "REPLACE_WITH_TEST_EVENTS_NAMESPACE_ID"
+id = "6842e13b4fc345ad9f50008de8e3ffbe"

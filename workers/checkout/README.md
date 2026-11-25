@@ -41,7 +41,8 @@ charge"), and the collective takes `PLATFORM_FEE_PERCENT` (6%) of it as an appli
 - **`POST /stripe-connect-webhook`** (events from artists' accounts, signed with its own secret):
   - `checkout.session.expired` puts the stock back;
   - `account.updated` re-reads the account and sets **Ready to sell**;
-  - `charge.refunded` gives back the same share of the 6% (all of it for a full refund), whoever made the refund.
+  - `charge.refunded`: the collective **keeps** its 6% when a sale is refunded (`REFUND_PLATFORM_FEE = "false"`).
+    Set it to `"true"` to give back the same share of the 6% instead (all of it for a full refund).
 
 Two people can't buy the last unit: the stock change only applies if nobody changed it in between. If anything
 breaks halfway, stock ends up too low (the site says "Sold out"), never too high.
@@ -115,6 +116,7 @@ Run these from this folder (`workers/checkout`). Use Stripe **test mode** first;
 | `MAX_HOLDS_PER_IP` | `5` | Open checkouts one visitor may hold at once, so nobody can make the shop look sold out. |
 | `SHIPPING_RATE_ID` | unset | A Stripe shipping rate (`shr_…`) added to physical **house** orders. Unset means prices include postage. Artists always include postage. |
 | `PLATFORM_FEE_PERCENT` | `6` | The collective's share of artist-shop sales. House sales have no fee. |
+| `REFUND_PLATFORM_FEE` | `false` | `false`: the 6% is kept when an artist refunds a sale. `true`: it is given back in proportion. |
 | `SITE_URL` | `https://upset.live` | The site, for the links on the Connect Stripe pages. |
 
 A separate **test copy** of the Worker is set up under `[env.test]` (`npx wrangler deploy --env test`). It has its
