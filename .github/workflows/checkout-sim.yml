@@ -1,0 +1,34 @@
+name: Checkout Worker checks
+
+# Runs the checkout Worker's offline simulation (fake Directus, Stripe and storage)
+# whenever the Worker changes. No secrets and no network: it only needs Node.
+# A failed check marks the push or pull request with a red cross.
+
+on:
+  push:
+    paths:
+      - "workers/checkout/**"
+      - ".github/workflows/checkout-sim.yml"
+  pull_request:
+    paths:
+      - "workers/checkout/**"
+      - ".github/workflows/checkout-sim.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run the checkout simulation
+        run: node workers/checkout/test/checkout.sim.mjs

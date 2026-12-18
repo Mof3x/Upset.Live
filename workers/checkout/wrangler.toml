@@ -10,6 +10,12 @@ workers_dev = true
 # No extra per-version preview addresses: one public address only.
 preview_urls = false
 
+# Runs the offline simulation before every `npx wrangler deploy` (and `npx wrangler dev`).
+# If any check fails, Wrangler stops and nothing is deployed.
+# The path is relative to where you run Wrangler, so run it from this folder (workers/checkout).
+[build]
+command = "node test/checkout.sim.mjs"
+
 [vars]
 DIRECTUS_URL = "https://cms.upset.live"
 # Origins allowed to start a checkout. Stripe sends buyers back to the same origin.

@@ -32,7 +32,21 @@ What editors need to know is in the CMS guide (`Upset.live/CMS guide/For editors
 | `src/index.js` | The Worker. Commented throughout. |
 | `wrangler.toml` | Name, settings (`[vars]`) and the `EVENTS` storage. No secrets. |
 | `.dev.vars.example` | Template for local secrets. Copy to `.dev.vars` (git-ignored). |
-| `test/checkout.sim.mjs` | Offline simulation (fake Directus, Stripe and storage): `node workers/checkout/test/checkout.sim.mjs` from the repo root. Run it after any change. |
+| `test/checkout.sim.mjs` | Offline simulation (fake Directus, Stripe and storage): `node workers/checkout/test/checkout.sim.mjs` from the repo root. It also runs automatically, see below. |
+
+## Automatic checks
+
+The simulation runs on its own in two places, so a broken Worker can't slip out:
+
+- **Before every deploy.** `wrangler.toml` has a `[build]` command that runs it before `npx wrangler deploy` (and
+  `npx wrangler dev`). If any check fails, Wrangler stops with "Running custom build … failed" and nothing is
+  deployed. Run Wrangler from this folder (`workers/checkout`), because the command's path is relative to it.
+- **On GitHub.** `.github/workflows/checkout-sim.yml` runs it on every push or pull request that changes
+  `workers/checkout/`. A failure shows a red cross on the commit. You can also start it from the **Actions** tab
+  (**Checkout Worker checks** → **Run workflow**).
+
+The simulation only talks to fakes. Before switching Stripe to live mode, and after Stripe or Directus updates, still
+do one real test-mode checkout (see "Testing locally").
 
 Secrets live in Cloudflare (`wrangler secret put`), never in this folder or the repo, which is public:
 
